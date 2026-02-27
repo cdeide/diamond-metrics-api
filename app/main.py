@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from app.routers import teams, players
+from app.routers import auth
 
 app = FastAPI(
     title="Diamond Metrics API",
@@ -7,6 +8,7 @@ app = FastAPI(
     version="0.1.0"
 )
 
+app.include_router(auth.router)
 app.include_router(teams.router)
 app.include_router(players.router)
 
