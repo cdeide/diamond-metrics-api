@@ -1,5 +1,5 @@
 from fastapi import FastAPI
-from app.routers import teams, players
+from app.routers import teams, players, batting_stats, pitching_stats
 from app.routers import auth
 
 app = FastAPI(
@@ -11,6 +11,8 @@ app = FastAPI(
 app.include_router(auth.router)
 app.include_router(teams.router)
 app.include_router(players.router)
+app.include_router(batting_stats.router)
+app.include_router(pitching_stats.router)
 
 @app.get("/health")
 def health_check():
