@@ -1,31 +1,33 @@
-from pydantic import BaseModel
+from datetime import datetime
+from pydantic import BaseModel, Field
 from uuid import UUID
 
 class PitchingStatsBase(BaseModel):
-    games_played: int = 0
-    games_started: int = 0
-    wins: int = 0
-    losses: int = 0
-    saves: int = 0
-    innings_pitched: float = 0.0
-    hits_allowed: int = 0
-    runs_allowed: int = 0
-    earned_runs: int = 0
-    walks: int = 0
-    strikeouts: int = 0
-    home_runs_allowed: int = 0
-    era: float = 0.0
-    whip: float = 0.0
-    era_plus: int = 100
-    fip: float = 0.0
-    war: float = 0.0
-    k_per_9: float = 0.0
-    bb_per_9: float = 0.0
-    k_bb_ratio: float = 0.0
-    babip: float = 0.0
+    games_played: int | None = None
+    games_started: int | None = None
+    wins: int | None = None
+    losses: int | None = None
+    saves: int | None = None
+    innings_pitched: float | None = None
+    hits_allowed: int | None = None
+    runs_allowed: int | None = None
+    earned_runs: int | None = None
+    walks: int | None = None
+    strikeouts: int | None = None
+    home_runs_allowed: int | None = None
+    era: float | None = None
+    whip: float | None = None
+    era_plus: int | None = None
+    fip: float | None = None
+    war: float | None = None
+    k_per_9: float | None = None
+    bb_per_9: float | None = None
+    k_bb_ratio: float | None = None
+    babip: float | None = None
 
 class PitchingStatsCreate(PitchingStatsBase):
     player_id: UUID
+    season: int | None = Field(default=None, ge=1876, le=9999)
 
 class PitchingStatsUpdate(PitchingStatsBase):
     pass
@@ -33,6 +35,9 @@ class PitchingStatsUpdate(PitchingStatsBase):
 class PitchingStatsResponse(PitchingStatsBase):
     id: UUID
     player_id: UUID
+    season: int | None = None
+    source: str | None = None
+    imported_at: datetime | None = None
 
     class Config:
         from_attributes = True

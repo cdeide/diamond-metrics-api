@@ -5,6 +5,9 @@ class Settings(BaseSettings):
     database_url: str
     secret_key: str
     debug: bool = False
+    search_backend: str = "postgres"
+    data_provider: str = "mlb"
+    active_season: int = 2026
 
     class Config:
         env_file = ".env"

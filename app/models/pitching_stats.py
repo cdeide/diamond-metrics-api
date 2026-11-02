@@ -1,40 +1,44 @@
 import uuid
-from sqlalchemy import Column, Integer, Float, ForeignKey
+from sqlalchemy import Column, Integer, Float, ForeignKey, String, DateTime, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from app.database import Base
 
 class PitchingStats(Base):
     __tablename__ = "pitching_stats"
+    __table_args__ = (UniqueConstraint("player_id", name="uq_pitching_stats_player_id"),)
+    season = Column(Integer, nullable=True)
+    source = Column(String, nullable=True)
+    imported_at = Column(DateTime(timezone=True), nullable=True)
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     player_id = Column(UUID(as_uuid=True), ForeignKey("players.id"), nullable=False)
 
     # Basic pitching statistics
-    games_played = Column(Integer, default=0)
-    games_started = Column(Integer, default=0)
-    wins = Column(Integer, default=0)
-    losses = Column(Integer, default=0)
-    saves = Column(Integer, default=0)
-    innings_pitched = Column(Float, default=0.0)
-    hits_allowed = Column(Integer, default=0)
-    runs_allowed = Column(Integer, default=0)
-    earned_runs = Column(Integer, default=0)
-    walks = Column(Integer, default=0)
-    strikeouts = Column(Integer, default=0)
-    home_runs_allowed = Column(Integer, default=0)
+    games_played = Column(Integer, nullable=True)
+    games_started = Column(Integer, nullable=True)
+    wins = Column(Integer, nullable=True)
+    losses = Column(Integer, nullable=True)
+    saves = Column(Integer, nullable=True)
+    innings_pitched = Column(Float, nullable=True)
+    hits_allowed = Column(Integer, nullable=True)
+    runs_allowed = Column(Integer, nullable=True)
+    earned_runs = Column(Integer, nullable=True)
+    walks = Column(Integer, nullable=True)
+    strikeouts = Column(Integer, nullable=True)
+    home_runs_allowed = Column(Integer, nullable=True)
 
     # Standard rate stats
-    era = Column(Float, default=0.0)  # Earned Run Average
-    whip = Column(Float, default=0.0)  # Walks + Hits per Inning Pitched
+    era = Column(Float, nullable=True)  # Earned Run Average
+    whip = Column(Float, nullable=True)  # Walks + Hits per Inning Pitched
 
     # Advanced metrics
-    era_plus = Column(Integer, default=100)  # ERA+ (league adjusted, 100 = average)
-    fip = Column(Float, default=0.0)  # Fielding Independent Pitching
-    war = Column(Float, default=0.0)  # Wins Above Replacement
-    k_per_9 = Column(Float, default=0.0)  # Strikeouts per 9 innings
-    bb_per_9 = Column(Float, default=0.0)  # Walks per 9 innings
-    k_bb_ratio = Column(Float, default=0.0)  # Strikeout to Walk ratio
-    babip = Column(Float, default=0.0)  # Batting Average on Balls In Play
+    era_plus = Column(Integer, nullable=True)  # ERA+ (league adjusted, 100 = average)
+    fip = Column(Float, nullable=True)  # Fielding Independent Pitching
+    war = Column(Float, nullable=True)  # Wins Above Replacement
+    k_per_9 = Column(Float, nullable=True)  # Strikeouts per 9 innings
+    bb_per_9 = Column(Float, nullable=True)  # Walks per 9 innings
+    k_bb_ratio = Column(Float, nullable=True)  # Strikeout to Walk ratio
+    babip = Column(Float, nullable=True)  # Batting Average on Balls In Play
 
     player = relationship("Player", back_populates="pitching_stats")

@@ -1,0 +1,376 @@
+"""Fixture tests only. This module never invokes app.import_data or migrations.
+
+Database tests require TEST_DATABASE_URL pointing at the disposable ingestion_test DB.
+"""
+import copy
+import json
+import os
+from dataclasses import asdict
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+from uuid import UUID
+from urllib.error import HTTPError
+
+from fastapi import HTTPException
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
+
+from app.database import Base
+from app.core.config import settings
+from app.ingestion.contracts import Dataset, TeamRecord, PlayerRecord
+from app.ingestion.mlb import MLBClient, MLBProvider, season_stats, innings_to_outs
+from app.ingestion.service import ImportReport, apply_dataset, run_import, LOCK_ID
+from app.models import Team, Player, BattingStats, PitchingStats, TeamIdentity, PlayerIdentity
+from app.routers.teams import get_team_roster
+from app.routers.batting_stats import get_batting_stats_by_player, get_all_batting_stats
+from app.routers.pitching_stats import get_pitching_stats_by_player
+from app.schemas.team import RosterPlayerResponse
+from app.search.postgres import PostgresSearchBackend
+from app.search.base import StatFilter, MetricTarget
+
+FIXTURE = json.loads((Path(__file__).parent / "fixtures/mlb_people.json").read_text())
+
+
+def dataset(provider="mlb"):
+    person = FIXTURE["people"][0]
+    return Dataset(
+        provider=provider, season=2026,
+        teams=[TeamRecord(external_id="147", name="Yankees", city="New York",
+                          abbreviation="NYY", league="American", division="East"),
+               TeamRecord(external_id="119", name="Dodgers", city="Los Angeles",
+                          abbreviation="LAD", league="National", division="West")],
+        players=[PlayerRecord(external_id="592450", team_external_id="147",
+                              first_name="Aaron", last_name="Judge", position="RF",
+                              batting=season_stats(person, "hitting", 2026),
+                              pitching=season_stats(person, "pitching", 2026))],
+        roster_team_ids={"147", "119"},
+    )
+
+
+class FixtureProvider:
+    def __init__(self, data):
+        self.data, self.name = data, data.provider
+
+    def fetch(self, season):
+        return self.data
+
+
+class NormalizationTests(unittest.TestCase):
+    def test_retries_are_bounded_and_permanent_errors_fail_immediately(self):
+        unavailable = HTTPError("https://example.test", 503, "Unavailable", {}, None)
+        with patch("app.ingestion.mlb.urlopen", side_effect=unavailable) as request, patch("app.ingestion.mlb.time.sleep"):
+            with self.assertRaises(HTTPError):
+                MLBClient(interval=0, retries=2).get("teams")
+            self.assertEqual(request.call_count, 3)
+        denied = HTTPError("https://example.test", 403, "Denied", {}, None)
+        with patch("app.ingestion.mlb.urlopen", side_effect=denied) as request, patch("app.ingestion.mlb.time.sleep"):
+            with self.assertRaises(HTTPError):
+                MLBClient(interval=0).get("teams")
+            self.assertEqual(request.call_count, 1)
+        delayed = HTTPError("https://example.test", 429, "Slow down", {"Retry-After": "120"}, None)
+        with patch("app.ingestion.mlb.urlopen", side_effect=delayed) as request, patch("app.ingestion.mlb.time.sleep"):
+            with self.assertRaisesRegex(RuntimeError, "retry delay"):
+                MLBClient(interval=0).get("teams")
+            self.assertEqual(request.call_count, 1)
+
+    def test_totals_do_not_double_count_splits_and_missing_metrics_are_null(self):
+        result = dataset().players[0]
+        self.assertEqual(result.batting.home_runs, 3)
+        self.assertEqual(result.batting.iso, .350)
+        self.assertIsNone(result.batting.war)
+        self.assertIsNone(result.batting.ops_plus)
+        self.assertEqual(result.pitching.innings_pitched, 6.2)
+        self.assertEqual(result.pitching.k_per_9, 13.5)
+        self.assertIsNone(result.pitching.whip)
+        self.assertEqual(innings_to_outs("6.2"), 20)
+        with self.assertRaises(ValueError):
+            innings_to_outs("6.3")
+
+    def test_ambiguous_and_incomplete_hydration_fail_closed(self):
+        person = copy.deepcopy(FIXTURE["people"][0])
+        person["stats"][0]["splits"].pop()
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            season_stats(person, "hitting", 2026)
+        person.pop("stats")
+        with self.assertRaisesRegex(ValueError, "Missing stats"):
+            season_stats(person, "hitting", 2026)
+        person["stats"] = []
+        self.assertIsNone(season_stats(person, "hitting", 2026))
+
+    def test_batching_covers_all_people_and_rejects_partial_response(self):
+        client = MLBClient(interval=0)
+        calls = []
+        def get(path, **params):
+            calls.append(params)
+            return {"people": [{"id": int(i), "stats": []} for i in params["personIds"].split(",")]}
+        client.get = get
+        self.assertEqual(len(client.people([str(i) for i in range(101)], 2026)), 101)
+        self.assertEqual([len(c["personIds"].split(",")) for c in calls], [50, 50, 1])
+        self.assertIn("gameType=R", calls[0]["hydrate"])
+        self.assertIn("type=[season]", calls[0]["hydrate"])
+        self.assertNotIn("type=[stats]", calls[0]["hydrate"])
+        client.get = lambda *a, **kw: {"people": []}
+        with self.assertRaises(ValueError):
+            client.people(["1"], 2026)
+
+    def test_missing_hydration_uses_verified_season_lookup(self):
+        client = MLBClient(interval=0)
+        for hydration in ({}, {"stats": None}):
+            with self.subTest(hydration=hydration):
+                with patch.object(client, "get", side_effect=[
+                    {"people": [{"id": 675961, **hydration}]}, {"stats": []},
+                ]) as get:
+                    person = client.people(["675961"], 2026)[0]
+                    self.assertIsNone(season_stats(person, "hitting", 2026))
+                    self.assertIsNone(season_stats(person, "pitching", 2026))
+                    get.assert_called_with("people/675961/stats", stats="season",
+                                           group="hitting,pitching", season=2026,
+                                           gameType="R", sportIds=1)
+        blocks = FIXTURE["people"][0]["stats"]
+        with patch.object(client, "get", side_effect=[
+            {"people": [{"id": 592450}]}, {"stats": blocks},
+        ]):
+            person = client.people(["592450"], 2026)[0]
+            self.assertEqual(season_stats(person, "hitting", 2026).home_runs, 3)
+        for invalid in ({}, {"stats": None}, {"stats": {}}):
+            with self.subTest(invalid=invalid), patch.object(client, "get", side_effect=[
+                {"people": [{"id": 675961}]}, invalid,
+            ]):
+                with self.assertRaisesRegex(ValueError, "Incomplete season stats"):
+                    client.people(["675961"], 2026)
+
+    def test_season_scope_is_required_for_returned_blocks(self):
+        person = copy.deepcopy(FIXTURE["people"][0])
+        person["stats"][0]["type"]["displayName"] = "career"
+        with self.assertRaisesRegex(ValueError, "Unexpected statistical scope"):
+            season_stats(person, "hitting", 2026)
+
+    def test_coverage_and_duplicates_are_rejected(self):
+        raw = dataset().model_dump()
+        raw["roster_team_ids"] = {"147"}
+        with self.assertRaises(ValueError):
+            Dataset(**raw)
+        raw = dataset().model_dump()
+        raw["players"].append(raw["players"][0])
+        with self.assertRaises(ValueError):
+            Dataset(**raw)
+
+    def test_full_adapter_uses_roster_assignment_and_requires_thirty_teams(self):
+        class Client:
+            def get(self, path, **params):
+                if path == "teams":
+                    return {"teams": [{"id": i, "teamName": f"Club{i}", "locationName": "City",
+                                       "abbreviation": f"T{i}", "league": {"name": "American League"},
+                                       "division": {"name": "American League East"}} for i in range(30)]}
+                i = int(path.split("/")[1])
+                return {"roster": [{"person": {"id": i + 100}, "position": {"abbreviation": "RF"}}]}
+            def people(self, ids, season):
+                return [dict(copy.deepcopy(FIXTURE["people"][0]), id=int(i)) for i in ids]
+        adapter = MLBProvider(Client())
+        result = adapter.fetch(2026)
+        self.assertEqual(len(result.teams), 30)
+        self.assertEqual(len(result.players), 30)
+        self.assertEqual(result.players[0].height_inches, 79)
+        adapter.client.get = lambda *a, **kw: {"teams": []}
+        with self.assertRaises(ValueError):
+            adapter.fetch(2026)
+
+    def test_roster_can_include_injured_players_beyond_forty(self):
+        class Client:
+            empty = False
+            duplicate = False
+
+            def get(self, path, **params):
+                if path == "teams":
+                    return {"teams": [{"id": i, "teamName": f"Club{i}", "locationName": "City",
+                                       "abbreviation": f"T{i}", "league": {"name": "American League"},
+                                       "division": {"name": "American League East"}} for i in range(30)]}
+                team = int(path.split("/")[1])
+                if self.empty and team == 0:
+                    return {"roster": []}
+                entries = [
+                    {"person": {"id": team * 100 + i},
+                     "position": {"abbreviation": "P"},
+                     "status": {"description": "Active" if i < 40 else "Injured 60-Day"}}
+                    for i in range(50 if team == 0 else 1)
+                ]
+                if self.duplicate and team == 0:
+                    entries.append(entries[0])
+                return {"roster": entries}
+
+            def people(self, ids, season):
+                return [dict(copy.deepcopy(FIXTURE["people"][0]), id=int(i)) for i in ids]
+
+        client = Client()
+        adapter = MLBProvider(client)
+        result = adapter.fetch(2026)
+        self.assertEqual(len(result.players), 79)
+        self.assertEqual(len([p for p in result.players if p.team_external_id == "0"]), 50)
+        client.empty = True
+        with self.assertRaisesRegex(ValueError, "Empty MLB roster"):
+            adapter.fetch(2026)
+        client.empty = False
+        client.duplicate = True
+        with self.assertRaisesRegex(ValueError, "multiple rosters"):
+            adapter.fetch(2026)
+
+
+@unittest.skipUnless(os.environ.get("TEST_DATABASE_URL"), "Requires isolated ingestion_test database")
+class PersistenceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        url = make_url(os.environ["TEST_DATABASE_URL"])
+        if url.database != "ingestion_test" or url.host not in {"127.0.0.1", "localhost"} or url.port != 55439:
+            raise RuntimeError("Refusing database tests outside disposable localhost:55439/ingestion_test")
+        cls.engine = create_engine(url)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.engine.dispose()
+
+    def setUp(self):
+        # ORM schema construction only. Never execute Alembic migrations.
+        Base.metadata.drop_all(self.engine)
+        Base.metadata.create_all(self.engine)
+        self.season_patch = patch.object(settings, "active_season", 2026)
+        self.season_patch.start()
+
+    def tearDown(self):
+        self.season_patch.stop()
+
+    def run_fixture(self, data=None, apply=True, crosswalk=None):
+        return run_import(FixtureProvider(data or dataset()), self.engine, 2026, apply, crosswalk)
+
+    def test_uuid_relations_idempotency_and_preview(self):
+        preview = self.run_fixture(apply=False)
+        self.assertFalse(preview.applied)
+        self.assertEqual(json.loads(json.dumps(asdict(preview)))["counts"]["teams"]["created"], 2)
+        with Session(self.engine) as db:
+            self.assertEqual(db.query(Team).count(), 0)
+        self.run_fixture()
+        with Session(self.engine) as db:
+            ids = {model: [r.id for r in db.query(model)] for model in
+                   [Team, Player, BattingStats, PitchingStats, TeamIdentity, PlayerIdentity]}
+            all_ids = [i for group in ids.values() for i in group]
+            self.assertTrue(all(isinstance(i, UUID) and i.version == 4 for i in all_ids))
+            self.assertEqual(len(all_ids), len(set(all_ids)))
+            player = db.query(Player).one()
+            self.assertIn(player.team_id, ids[Team])
+            self.assertEqual(db.query(PlayerIdentity).one().player_id, player.id)
+            self.assertEqual(db.query(BattingStats).one().player_id, player.id)
+        report = self.run_fixture()
+        self.assertEqual(report.counts["players"]["unchanged"], 1)
+        with Session(self.engine) as db:
+            for model, expected in ids.items():
+                self.assertEqual([r.id for r in db.query(model)], expected)
+
+    def test_seed_reconciliation_clears_fake_metrics_and_preserves_curated_image(self):
+        with Session(self.engine) as db:
+            team = Team(name="Yankees", city="New York", abbreviation="NYY", league="American", division="East")
+            db.add(team); db.flush()
+            player = Player(first_name="Aaron", last_name="Judge", position="RF", team_id=team.id,
+                            photo_url="https://example.org/curated.png")
+            db.add(player); db.flush()
+            stat = BattingStats(player_id=player.id, war=99, ops_plus=100)
+            db.add(stat); db.flush()
+            ids = team.id, player.id, stat.id
+            db.commit()
+        self.run_fixture()
+        with Session(self.engine) as db:
+            player = db.query(Player).one()
+            self.assertEqual((player.team_id, player.id, player.batting_stats.id), ids)
+            self.assertIsNone(player.batting_stats.war)
+            self.assertIsNone(player.batting_stats.ops_plus)
+            self.assertEqual(player.photo_url, "https://example.org/curated.png")
+
+    def test_transfer_departure_and_season_filtered_routes(self):
+        self.run_fixture()
+        raw = dataset().model_dump()
+        raw["players"][0]["team_external_id"] = "119"
+        self.run_fixture(Dataset(**raw))
+        with Session(self.engine) as db:
+            player = db.query(Player).one()
+            self.assertEqual(db.get(Team, player.team_id).abbreviation, "LAD")
+            response = RosterPlayerResponse.model_validate(get_team_roster(player.team_id, db)[0])
+            self.assertEqual(response.batting_stats.season, 2026)
+            self.assertEqual(get_batting_stats_by_player(player.id, db).home_runs, 3)
+            self.assertEqual(get_pitching_stats_by_player(player.id, db).innings_pitched, 6.2)
+            query = StatFilter("HR", ">", 1, (MetricTarget("batting", "home_runs", "HR"),))
+            self.assertEqual(len(PostgresSearchBackend(db).search_stats(query, 10)), 1)
+            with patch.object(settings, "active_season", 2027):
+                self.assertEqual(get_all_batting_stats(db), [])
+                self.assertEqual(PostgresSearchBackend(db).search_stats(query, 10), [])
+                self.assertIsNone(get_team_roster(player.team_id, db)[0].batting_stats)
+                with self.assertRaises(HTTPException):
+                    get_batting_stats_by_player(player.id, db)
+        raw["players"] = []
+        self.run_fixture(Dataset(**raw))
+        with Session(self.engine) as db:
+            player = db.query(Player).one()
+            self.assertFalse(player.is_current_roster)
+            self.assertEqual(get_team_roster(player.team_id, db), [])
+            self.assertIsNotNone(player.team_id)
+
+    def test_missing_stats_clear_old_values_and_identity_conflicts_fail(self):
+        self.run_fixture()
+        raw = dataset().model_dump()
+        raw["players"][0]["batting"] = None
+        self.run_fixture(Dataset(**raw))
+        with Session(self.engine) as db:
+            self.assertIsNone(db.query(BattingStats).one().home_runs)
+            stat_filter = StatFilter("HR", "<", 1, (MetricTarget("batting", "home_runs", "HR"),))
+            self.assertEqual(PostgresSearchBackend(db).search_stats(stat_filter, 10), [])
+            db.query(Team).filter_by(abbreviation="NYY").one().mlb_id = 9999
+            db.commit()
+        with self.assertRaisesRegex(ValueError, "conflicts with provider mapping"):
+            self.run_fixture()
+
+    def test_mid_import_failure_rolls_back_all_changes(self):
+        self.run_fixture()
+        raw = dataset().model_dump()
+        raw["teams"][0]["name"] = "Should Roll Back"
+        raw["players"][0]["external_id"] = "invalid-mlb-id"
+        # A provider identity conflict after team updates must roll back those updates.
+        with self.assertRaises(ValueError):
+            self.run_fixture(Dataset(**raw))
+        with Session(self.engine) as db:
+            self.assertEqual(db.query(Team).filter_by(abbreviation="NYY").one().name, "Yankees")
+            self.assertEqual(db.query(Player).count(), 1)
+
+    def test_second_provider_crosswalk_preserves_uuids_and_namespaces_ids(self):
+        self.run_fixture()
+        with Session(self.engine) as db:
+            crosswalk = {("other", "teams", row.external_id): row.team_id for row in db.query(TeamIdentity)}
+            crosswalk.update({("other", "players", row.external_id): row.player_id for row in db.query(PlayerIdentity)})
+            player_id = db.query(Player).one().id
+        other = dataset("other")
+        with self.assertRaises(ValueError):
+            self.run_fixture(other)
+        self.run_fixture(other, crosswalk=crosswalk)
+        with Session(self.engine) as db:
+            self.assertEqual(db.query(Player).one().id, player_id)
+            self.assertEqual(db.query(PlayerIdentity).count(), 2)
+            self.assertEqual(db.query(BattingStats).one().source, "other")
+
+    def test_lock_and_bad_fetch_leave_dataset_intact(self):
+        self.run_fixture()
+        with self.engine.connect() as conn:
+            conn.execute(text("SELECT pg_advisory_lock(:key)"), {"key": LOCK_ID})
+            try:
+                with self.assertRaisesRegex(RuntimeError, "already running"):
+                    self.run_fixture()
+            finally:
+                conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": LOCK_ID})
+                conn.commit()
+        provider = FixtureProvider(dataset())
+        provider.fetch = lambda season: (_ for _ in ()).throw(ValueError("Incomplete response"))
+        with self.assertRaises(ValueError):
+            run_import(provider, self.engine, 2026, True)
+        with Session(self.engine) as db:
+            self.assertTrue(db.query(Player).one().is_current_roster)
+
+
+if __name__ == "__main__":
+    unittest.main()

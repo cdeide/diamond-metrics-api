@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String
+from sqlalchemy import Column, String, Integer
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from app.database import Base
@@ -14,6 +14,10 @@ class Team(Base):
     abbreviation = Column(String(5), nullable=False, unique=True)
     league = Column(String, nullable=False)
     division = Column(String, nullable=False)
+    mlb_id = Column(Integer, nullable=True, unique=True)
+    logo_url = Column(String, nullable=True)
 
     # RELATIONSHIPS
     players = relationship("Player", back_populates="team")
+    home_games = relationship('Game', foreign_keys='Game.home_team_id', back_populates='home_team')
+    away_games = relationship('Game', foreign_keys='Game.away_team_id', back_populates='away_team')

@@ -1,0 +1,360 @@
+{
+  "source": "Trimmed from MLB schedule 2026-09-25, gamePk 824703. Other states are controlled variants, not recorded live events.",
+  "states": {
+    "final": {
+      "gamePk": 824703,
+      "season": "2026",
+      "gameType": "R",
+      "officialDate": "2026-09-25",
+      "gameDate": "2026-09-25T17:05:00Z",
+      "status": {
+        "abstractGameState": "Final",
+        "detailedState": "Final",
+        "startTimeTBD": false
+      },
+      "teams": {
+        "home": {
+          "team": {
+            "id": 111
+          },
+          "score": 4
+        },
+        "away": {
+          "team": {
+            "id": 112
+          },
+          "score": 3
+        }
+      },
+      "venue": {
+        "id": 3,
+        "name": "Fenway Park"
+      },
+      "gameNumber": 1,
+      "doubleHeader": "S",
+      "scheduledInnings": 9,
+      "linescore": {
+        "currentInning": 9,
+        "inningState": "Top",
+        "outs": 3,
+        "offense": {}
+      }
+    },
+    "scheduled": {
+      "gamePk": 824704,
+      "season": "2026",
+      "gameType": "R",
+      "officialDate": "2026-09-25",
+      "gameDate": "2026-09-25T17:05:00Z",
+      "status": {
+        "abstractGameState": "Preview",
+        "detailedState": "Scheduled"
+      },
+      "teams": {
+        "home": {
+          "team": {
+            "id": 111
+          },
+          "score": 4
+        },
+        "away": {
+          "team": {
+            "id": 112
+          },
+          "score": 3
+        }
+      },
+      "venue": {
+        "id": 3,
+        "name": "Fenway Park"
+      },
+      "gameNumber": 1,
+      "doubleHeader": "S",
+      "scheduledInnings": 9,
+      "linescore": null
+    },
+    "live": {
+      "gamePk": 824705,
+      "season": "2026",
+      "gameType": "R",
+      "officialDate": "2026-09-25",
+      "gameDate": "2026-09-25T17:05:00Z",
+      "status": {
+        "abstractGameState": "Live",
+        "detailedState": "In Progress"
+      },
+      "teams": {
+        "home": {
+          "team": {
+            "id": 111
+          },
+          "score": 4
+        },
+        "away": {
+          "team": {
+            "id": 112
+          },
+          "score": 3
+        }
+      },
+      "venue": {
+        "id": 3,
+        "name": "Fenway Park"
+      },
+      "gameNumber": 1,
+      "doubleHeader": "S",
+      "scheduledInnings": 9,
+      "linescore": {
+        "currentInning": 7,
+        "inningState": "Bottom",
+        "outs": 1,
+        "offense": {
+          "first": {
+            "id": 1
+          },
+          "third": {
+            "id": 2
+          }
+        }
+      }
+    },
+    "break": {
+      "gamePk": 824706,
+      "season": "2026",
+      "gameType": "R",
+      "officialDate": "2026-09-25",
+      "gameDate": "2026-09-25T17:05:00Z",
+      "status": {
+        "abstractGameState": "Live",
+        "detailedState": "In Progress"
+      },
+      "teams": {
+        "home": {
+          "team": {
+            "id": 111
+          },
+          "score": 4
+        },
+        "away": {
+          "team": {
+            "id": 112
+          },
+          "score": 3
+        }
+      },
+      "venue": {
+        "id": 3,
+        "name": "Fenway Park"
+      },
+      "gameNumber": 1,
+      "doubleHeader": "S",
+      "scheduledInnings": 9,
+      "linescore": {
+        "currentInning": 7,
+        "inningState": "Middle",
+        "outs": 3,
+        "offense": {
+          "first": {
+            "id": 1
+          }
+        }
+      }
+    },
+    "extra": {
+      "gamePk": 824707,
+      "season": "2026",
+      "gameType": "R",
+      "officialDate": "2026-09-25",
+      "gameDate": "2026-09-25T17:05:00Z",
+      "status": {
+        "abstractGameState": "Final",
+        "detailedState": "Final",
+        "startTimeTBD": false
+      },
+      "teams": {
+        "home": {
+          "team": {
+            "id": 111
+          },
+          "score": 4
+        },
+        "away": {
+          "team": {
+            "id": 112
+          },
+          "score": 3
+        }
+      },
+      "venue": {
+        "id": 3,
+        "name": "Fenway Park"
+      },
+      "gameNumber": 1,
+      "doubleHeader": "S",
+      "scheduledInnings": 9,
+      "linescore": {
+        "currentInning": 11,
+        "inningState": "Bottom",
+        "outs": 3,
+        "offense": {}
+      }
+    },
+    "doubleheader": {
+      "gamePk": 824708,
+      "season": "2026",
+      "gameType": "R",
+      "officialDate": "2026-09-25",
+      "gameDate": "2026-09-25T17:05:00Z",
+      "status": {
+        "abstractGameState": "Final",
+        "detailedState": "Final",
+        "startTimeTBD": false
+      },
+      "teams": {
+        "home": {
+          "team": {
+            "id": 111
+          },
+          "score": 4
+        },
+        "away": {
+          "team": {
+            "id": 112
+          },
+          "score": 3
+        }
+      },
+      "venue": {
+        "id": 3,
+        "name": "Fenway Park"
+      },
+      "gameNumber": 2,
+      "doubleHeader": "S",
+      "scheduledInnings": 9,
+      "linescore": {
+        "currentInning": 9,
+        "inningState": "Top",
+        "outs": 3,
+        "offense": {}
+      }
+    },
+    "delayed": {
+      "gamePk": 824709,
+      "season": "2026",
+      "gameType": "R",
+      "officialDate": "2026-09-25",
+      "gameDate": "2026-09-25T17:05:00Z",
+      "status": {
+        "abstractGameState": "Live",
+        "detailedState": "Delayed: Rain"
+      },
+      "teams": {
+        "home": {
+          "team": {
+            "id": 111
+          },
+          "score": 4
+        },
+        "away": {
+          "team": {
+            "id": 112
+          },
+          "score": 3
+        }
+      },
+      "venue": {
+        "id": 3,
+        "name": "Fenway Park"
+      },
+      "gameNumber": 1,
+      "doubleHeader": "S",
+      "scheduledInnings": 9,
+      "linescore": {
+        "currentInning": 9,
+        "inningState": "Top",
+        "outs": 3,
+        "offense": {}
+      }
+    },
+    "postponed": {
+      "gamePk": 824710,
+      "season": "2026",
+      "gameType": "R",
+      "officialDate": "2026-09-25",
+      "gameDate": "2026-09-25T17:05:00Z",
+      "status": {
+        "abstractGameState": "Final",
+        "detailedState": "Postponed"
+      },
+      "teams": {
+        "home": {
+          "team": {
+            "id": 111
+          },
+          "score": 4
+        },
+        "away": {
+          "team": {
+            "id": 112
+          },
+          "score": 3
+        }
+      },
+      "venue": {
+        "id": 3,
+        "name": "Fenway Park"
+      },
+      "gameNumber": 1,
+      "doubleHeader": "S",
+      "scheduledInnings": 9,
+      "linescore": {
+        "currentInning": 9,
+        "inningState": "Top",
+        "outs": 3,
+        "offense": {}
+      }
+    },
+    "suspended": {
+      "gamePk": 824711,
+      "season": "2026",
+      "gameType": "R",
+      "officialDate": "2026-09-25",
+      "gameDate": "2026-09-25T17:05:00Z",
+      "status": {
+        "abstractGameState": "Live",
+        "detailedState": "Suspended"
+      },
+      "teams": {
+        "home": {
+          "team": {
+            "id": 111
+          },
+          "score": 4
+        },
+        "away": {
+          "team": {
+            "id": 112
+          },
+          "score": 3
+        }
+      },
+      "venue": {
+        "id": 3,
+        "name": "Fenway Park"
+      },
+      "gameNumber": 1,
+      "doubleHeader": "S",
+      "scheduledInnings": 9,
+      "linescore": {
+        "currentInning": 9,
+        "inningState": "Top",
+        "outs": 3,
+        "offense": {}
+      }
+    }
+  },
+  "empty": {
+    "totalGames": 0,
+    "dates": []
+  }
+}

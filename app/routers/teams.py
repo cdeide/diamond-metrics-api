@@ -1,10 +1,14 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from uuid import UUID
 from app.database import get_db
 from app.models.team import Team
 from app.models.user import User
-from app.schemas.team import TeamCreate, TeamResponse
+from app.schemas.team import TeamCreate, TeamResponse, RosterPlayerResponse
+from app.models.player import Player
+from app.models.batting_stats import BattingStats
+from app.models.pitching_stats import PitchingStats
+from app.core.config import settings
 from app.core.dependencies import get_current_active_user
 
 router = APIRouter(prefix="/teams", tags=["teams"])
@@ -31,3 +35,15 @@ def create_team(
     db.commit()
     db.refresh(db_team)
     return db_team
+
+
+@router.get("/{team_id}/roster", response_model=list[RosterPlayerResponse])
+def get_team_roster(team_id: UUID, db: Session = Depends(get_db)):
+    if not db.query(Team).filter(Team.id == team_id).first():
+        raise HTTPException(status_code=404, detail="Team not found")
+    return (db.query(Player)
+            .options(joinedload(Player.batting_stats.and_(BattingStats.season == settings.active_season)),
+                     joinedload(Player.pitching_stats.and_(PitchingStats.season == settings.active_season)))
+            .populate_existing()
+            .filter(Player.team_id == team_id, Player.is_current_roster.is_(True))
+            .order_by(Player.last_name, Player.first_name, Player.id).all())

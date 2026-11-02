@@ -1,41 +1,45 @@
 import uuid
-from sqlalchemy import Column, Integer, Float, ForeignKey
+from sqlalchemy import Column, Integer, Float, ForeignKey, String, DateTime, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from app.database import Base
 
 class BattingStats(Base):
     __tablename__ = "batting_stats"
+    __table_args__ = (UniqueConstraint("player_id", name="uq_batting_stats_player_id"),)
+    season = Column(Integer, nullable=True)
+    source = Column(String, nullable=True)
+    imported_at = Column(DateTime(timezone=True), nullable=True)
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     player_id = Column(UUID(as_uuid=True), ForeignKey("players.id"), nullable=False)
 
     # Basic batting statistics
-    games_played = Column(Integer, default=0)
-    at_bats = Column(Integer, default=0)
-    runs = Column(Integer, default=0)
-    hits = Column(Integer, default=0)
-    doubles = Column(Integer, default=0)
-    triples = Column(Integer, default=0)
-    home_runs = Column(Integer, default=0)
-    rbi = Column(Integer, default=0)
-    stolen_bases = Column(Integer, default=0)
-    caught_stealing = Column(Integer, default=0)
-    walks = Column(Integer, default=0)
-    strikeouts = Column(Integer, default=0)
+    games_played = Column(Integer, nullable=True)
+    at_bats = Column(Integer, nullable=True)
+    runs = Column(Integer, nullable=True)
+    hits = Column(Integer, nullable=True)
+    doubles = Column(Integer, nullable=True)
+    triples = Column(Integer, nullable=True)
+    home_runs = Column(Integer, nullable=True)
+    rbi = Column(Integer, nullable=True)
+    stolen_bases = Column(Integer, nullable=True)
+    caught_stealing = Column(Integer, nullable=True)
+    walks = Column(Integer, nullable=True)
+    strikeouts = Column(Integer, nullable=True)
 
     # Standard rate stats
-    batting_average = Column(Float, default=0.0)
-    on_base_percentage = Column(Float, default=0.0)
-    slugging_percentage = Column(Float, default=0.0)
-    ops = Column(Float, default=0.0)  # On-base Plus Slugging
+    batting_average = Column(Float, nullable=True)
+    on_base_percentage = Column(Float, nullable=True)
+    slugging_percentage = Column(Float, nullable=True)
+    ops = Column(Float, nullable=True)  # On-base Plus Slugging
 
     # Advanced metrics
-    ops_plus = Column(Integer, default=100)  # OPS+ (league adjusted, 100 = average)
-    wrc_plus = Column(Integer, default=100)  # Weighted Runs Created Plus
-    war = Column(Float, default=0.0)  # Wins Above Replacement
-    babip = Column(Float, default=0.0)  # Batting Average on Balls In Play
-    iso = Column(Float, default=0.0)  # Isolated Power
-    woba = Column(Float, default=0.0)  # Weighted On-Base Average
+    ops_plus = Column(Integer, nullable=True)  # OPS+ (league adjusted, 100 = average)
+    wrc_plus = Column(Integer, nullable=True)  # Weighted Runs Created Plus
+    war = Column(Float, nullable=True)  # Wins Above Replacement
+    babip = Column(Float, nullable=True)  # Batting Average on Balls In Play
+    iso = Column(Float, nullable=True)  # Isolated Power
+    woba = Column(Float, nullable=True)  # Weighted On-Base Average
 
     player = relationship("Player", back_populates="batting_stats")

@@ -1,0 +1,19 @@
+{
+  "people": [
+    {
+      "id": 592450, "firstName": "Aaron", "lastName": "Judge",
+      "height": "6' 7\"", "weight": 282, "birthDate": "1992-04-26",
+      "batSide": {"code": "R"}, "pitchHand": {"code": "R"},
+      "stats": [
+        {"type": {"displayName": "season"}, "group": {"displayName": "hitting"}, "splits": [
+          {"season": "2026", "team": {"id": 147}, "stat": {"gamesPlayed": 3, "homeRuns": 1, "avg": ".250", "slg": ".500"}},
+          {"season": "2026", "team": {"id": 119}, "stat": {"gamesPlayed": 2, "homeRuns": 2, "avg": ".400", "slg": ".900"}},
+          {"season": "2026", "stat": {"gamesPlayed": 5, "homeRuns": 3, "avg": ".300", "slg": ".650", "ops": "1.050"}}
+        ]},
+        {"type": {"displayName": "season"}, "group": {"displayName": "pitching"}, "splits": [
+          {"season": "2026", "stat": {"gamesPlayed": 1, "inningsPitched": "6.2", "strikeOuts": 10, "baseOnBalls": 2, "era": "0.00", "whip": "-.--"}}
+        ]}
+      ]
+    }
+  ]
+}

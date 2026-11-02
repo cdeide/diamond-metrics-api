@@ -6,18 +6,21 @@ from app.models.pitching_stats import PitchingStats
 from app.models.user import User
 from app.schemas.pitching_stats import PitchingStatsCreate, PitchingStatsUpdate, PitchingStatsResponse
 from app.core.dependencies import get_current_active_user
+from app.core.config import settings
 
 router = APIRouter(prefix="/pitching-stats", tags=["pitching stats"])
 
 
 @router.get("/", response_model=list[PitchingStatsResponse])
 def get_all_pitching_stats(db: Session = Depends(get_db)):
-    return db.query(PitchingStats).all()
+    return db.query(PitchingStats).filter(PitchingStats.season == settings.active_season).all()
 
 
 @router.get("/player/{player_id}", response_model=PitchingStatsResponse)
 def get_pitching_stats_by_player(player_id: UUID, db: Session = Depends(get_db)):
-    stats = db.query(PitchingStats).filter(PitchingStats.player_id == player_id).first()
+    stats = db.query(PitchingStats).filter(
+        PitchingStats.player_id == player_id, PitchingStats.season == settings.active_season
+    ).first()
     if not stats:
         raise HTTPException(status_code=404, detail="Pitching stats not found for this player")
     return stats
@@ -35,6 +38,8 @@ def create_pitching_stats(
         raise HTTPException(status_code=400, detail="Pitching stats already exist for this player")
 
     db_stats = PitchingStats(**stats.model_dump())
+    if db_stats.season is None:
+        db_stats.season = settings.active_season
     db.add(db_stats)
     db.commit()
     db.refresh(db_stats)
@@ -52,8 +57,12 @@ def update_pitching_stats(
     if not db_stats:
         raise HTTPException(status_code=404, detail="Pitching stats not found")
 
-    for key, value in stats.model_dump().items():
+    for key, value in stats.model_dump(exclude_unset=True).items():
         setattr(db_stats, key, value)
+
+    # Manual edits must not retain an upstream freshness/source claim.
+    db_stats.source = None
+    db_stats.imported_at = None
 
     db.commit()
     db.refresh(db_stats)
