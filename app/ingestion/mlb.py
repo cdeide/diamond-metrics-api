@@ -1,4 +1,5 @@
 """MLB StatsAPI adapter. No ORM or application database access."""
+
 import json
 import math
 import re
@@ -13,24 +14,43 @@ from app.ingestion.contracts import Dataset, PlayerRecord, TeamRecord
 from app.schemas.batting_stats import BattingStatsBase
 from app.schemas.pitching_stats import PitchingStatsBase
 
-
 BATTING = {
-    "games_played": "gamesPlayed", "at_bats": "atBats", "runs": "runs",
-    "hits": "hits", "doubles": "doubles", "triples": "triples",
-    "home_runs": "homeRuns", "rbi": "rbi", "stolen_bases": "stolenBases",
-    "caught_stealing": "caughtStealing", "walks": "baseOnBalls",
-    "strikeouts": "strikeOuts", "batting_average": "avg",
-    "on_base_percentage": "obp", "slugging_percentage": "slg",
-    "ops": "ops", "babip": "babip",
+    "games_played": "gamesPlayed",
+    "at_bats": "atBats",
+    "runs": "runs",
+    "hits": "hits",
+    "doubles": "doubles",
+    "triples": "triples",
+    "home_runs": "homeRuns",
+    "rbi": "rbi",
+    "stolen_bases": "stolenBases",
+    "caught_stealing": "caughtStealing",
+    "walks": "baseOnBalls",
+    "strikeouts": "strikeOuts",
+    "batting_average": "avg",
+    "on_base_percentage": "obp",
+    "slugging_percentage": "slg",
+    "ops": "ops",
+    "babip": "babip",
 }
 PITCHING = {
-    "games_played": "gamesPlayed", "games_started": "gamesStarted",
-    "wins": "wins", "losses": "losses", "saves": "saves",
-    "innings_pitched": "inningsPitched", "hits_allowed": "hits",
-    "runs_allowed": "runs", "earned_runs": "earnedRuns", "walks": "baseOnBalls",
-    "strikeouts": "strikeOuts", "home_runs_allowed": "homeRuns",
-    "era": "era", "whip": "whip", "k_per_9": "strikeoutsPer9Inn",
-    "bb_per_9": "walksPer9Inn", "k_bb_ratio": "strikeoutWalkRatio",
+    "games_played": "gamesPlayed",
+    "games_started": "gamesStarted",
+    "wins": "wins",
+    "losses": "losses",
+    "saves": "saves",
+    "innings_pitched": "inningsPitched",
+    "hits_allowed": "hits",
+    "runs_allowed": "runs",
+    "earned_runs": "earnedRuns",
+    "walks": "baseOnBalls",
+    "strikeouts": "strikeOuts",
+    "home_runs_allowed": "homeRuns",
+    "era": "era",
+    "whip": "whip",
+    "k_per_9": "strikeoutsPer9Inn",
+    "bb_per_9": "walksPer9Inn",
+    "k_bb_ratio": "strikeoutWalkRatio",
     "babip": "babip",
 }
 
@@ -99,7 +119,9 @@ class MLBClient:
             time.sleep(max(0, self.interval - (time.monotonic() - self.last_request)))
             self.last_request = time.monotonic()
             try:
-                request = Request(url, headers={"User-Agent": "DiamondMetrics/0.1", "Accept": "application/json"})
+                request = Request(
+                    url, headers={"User-Agent": "DiamondMetrics/0.1", "Accept": "application/json"}
+                )
                 with urlopen(request, timeout=self.timeout) as response:
                     return json.load(response)
             except (HTTPError, URLError, TimeoutError) as error:
@@ -107,26 +129,36 @@ class MLBClient:
                     raise
                 if attempt == self.retries:
                     raise
-                retry_after = error.headers.get("Retry-After", "") if isinstance(error, HTTPError) else ""
-                delay = 2 ** attempt
+                retry_after = (
+                    error.headers.get("Retry-After", "") if isinstance(error, HTTPError) else ""
+                )
+                delay = 2**attempt
                 if retry_after.isdigit():
                     delay = float(retry_after)
                 elif retry_after:
                     try:
-                        delay = max(0, (parsedate_to_datetime(retry_after) - datetime.now(timezone.utc)).total_seconds())
+                        delay = max(
+                            0,
+                            (
+                                parsedate_to_datetime(retry_after) - datetime.now(timezone.utc)
+                            ).total_seconds(),
+                        )
                     except (ValueError, TypeError):
                         pass
                 # Do not retry earlier than the server asks; abort a long delay.
                 if delay > 30:
-                    raise RuntimeError("MLB requested a long retry delay; retry the import later") from error
+                    raise RuntimeError(
+                        "MLB requested a long retry delay; retry the import later"
+                    ) from error
                 time.sleep(delay)
 
     def people(self, ids, season):
         result = []
         for start in range(0, len(ids), 50):
-            batch = ids[start:start + 50]
+            batch = ids[start : start + 50]
             payload = self.get(
-                "people", personIds=",".join(batch),
+                "people",
+                personIds=",".join(batch),
                 hydrate=f"stats(group=[hitting,pitching],type=[season],season={season},gameType=R,sportIds=[1])",
             )
             people = payload["people"]
@@ -137,11 +169,17 @@ class MLBClient:
                     # Omitted hydration is ambiguous. Confirm with the dedicated
                     # endpoint, where an explicit [] means no matching season data.
                     stats_payload = self.get(
-                        f"people/{person['id']}/stats", stats="season",
-                        group="hitting,pitching", season=season, gameType="R", sportIds=1,
+                        f"people/{person['id']}/stats",
+                        stats="season",
+                        group="hitting,pitching",
+                        season=season,
+                        gameType="R",
+                        sportIds=1,
                     )
                     if not isinstance(stats_payload.get("stats"), list):
-                        raise ValueError(f"Incomplete season stats response for player {person['id']}")
+                        raise ValueError(
+                            f"Incomplete season stats response for player {person['id']}"
+                        )
                     person["stats"] = stats_payload["stats"]
                 elif not isinstance(person["stats"], list):
                     raise ValueError(f"Malformed stats hydration for player {person['id']}")
@@ -163,13 +201,17 @@ class MLBProvider:
             raise ValueError("Expected all 30 MLB teams")
         for team in raw_teams:
             external_id = str(team["id"])
-            teams.append(TeamRecord(
-                external_id=external_id, name=team["teamName"], city=team["locationName"],
-                abbreviation=team["abbreviation"],
-                league=team["league"]["name"].replace(" League", ""),
-                division=team["division"]["name"].split()[-1],
-                logo_url=f"https://www.mlbstatic.com/team-logos/{external_id}.svg",
-            ))
+            teams.append(
+                TeamRecord(
+                    external_id=external_id,
+                    name=team["teamName"],
+                    city=team["locationName"],
+                    abbreviation=team["abbreviation"],
+                    league=team["league"]["name"].replace(" League", ""),
+                    division=team["division"]["name"].split()[-1],
+                    logo_url=f"https://www.mlbstatic.com/team-logos/{external_id}.svg",
+                )
+            )
             # MLB's 40Man response can include additional injured-list players.
             # Preserve the provider's membership rather than enforcing a raw count.
             # Season controls totals, not roster history.
@@ -187,21 +229,31 @@ class MLBProvider:
             team_id, entry = roster[person_id]
             height = re.fullmatch(r"(\d+)'\s*(\d+)\"?", person.get("height", ""))
             jersey = entry.get("jerseyNumber", person.get("primaryNumber"))
-            players.append(PlayerRecord(
-                external_id=person_id, team_external_id=team_id,
-                first_name=person["firstName"], last_name=person["lastName"],
-                position=entry["position"]["abbreviation"],
-                jersey_number=int(jersey) if jersey and str(jersey).isdigit() else None,
-                height_inches=int(height[1]) * 12 + int(height[2]) if height else None,
-                weight_lbs=person.get("weight"), birth_date=person.get("birthDate"),
-                bats=person.get("batSide", {}).get("code"),
-                throws=person.get("pitchHand", {}).get("code"),
-                photo_url=f"https://img.mlbstatic.com/mlb-photos/image/upload/w_640,f_png/v1/people/{person_id}/headshot/silo/current",
-                batting=season_stats(person, "hitting", season),
-                pitching=season_stats(person, "pitching", season),
-            ))
-        return Dataset(provider=self.name, season=season, teams=teams, players=players,
-                       roster_team_ids={t.external_id for t in teams})
+            players.append(
+                PlayerRecord(
+                    external_id=person_id,
+                    team_external_id=team_id,
+                    first_name=person["firstName"],
+                    last_name=person["lastName"],
+                    position=entry["position"]["abbreviation"],
+                    jersey_number=int(jersey) if jersey and str(jersey).isdigit() else None,
+                    height_inches=int(height[1]) * 12 + int(height[2]) if height else None,
+                    weight_lbs=person.get("weight"),
+                    birth_date=person.get("birthDate"),
+                    bats=person.get("batSide", {}).get("code"),
+                    throws=person.get("pitchHand", {}).get("code"),
+                    photo_url=f"https://img.mlbstatic.com/mlb-photos/image/upload/w_640,f_png/v1/people/{person_id}/headshot/silo/current",
+                    batting=season_stats(person, "hitting", season),
+                    pitching=season_stats(person, "pitching", season),
+                )
+            )
+        return Dataset(
+            provider=self.name,
+            season=season,
+            teams=teams,
+            players=players,
+            roster_team_ids={t.external_id for t in teams},
+        )
 
 
 def create_provider(name):

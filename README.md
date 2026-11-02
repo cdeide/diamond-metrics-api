@@ -210,3 +210,32 @@ The seed command above is for sample data.
 Expo Web can use `http://localhost:8081` or `http://127.0.0.1:8081`.
 With `DEBUG=True`, HTTP browser origins on loopback or private LAN addresses
 are also supported on other ports. Native Expo Go requests do not require CORS.
+
+## Code Style and Checks
+
+Install the development tools with `python -m pip install -r requirements-dev.txt`.
+Run these commands from the API repository:
+
+```bash
+python -m ruff format app tests
+python -m ruff check app tests
+python -m ruff format --check app tests
+python -m unittest discover -s tests
+```
+
+The ingestion entry point in `app/ingestion/service.py` coordinates named steps for
+identity reconciliation, teams, players, and roster departures. Each step stays
+inside the caller's transaction. Model and schema package exports are explicit.
+
+Persistence tests for ingestion and games require `TEST_DATABASE_URL` pointing to
+the disposable PostgreSQL database `localhost:55439/ingestion_test`. They refuse
+other targets. See [game scoreboard](docs/game-scoreboard.md) for details.
+
+## Agent workflow
+
+Repository conventions live in [AGENTS.md](AGENTS.md). Reusable verification workflows
+live in `.agents/skills/`; read the matching `SKILL.md` when working on code changes.
+
+Use `python scripts/check.py` for local fixture checks and `python scripts/check.py --full` for isolated database checks.
+The GitHub Actions workflow runs checks on pushes and pull requests. Making that
+check required for merging is a separate repository ruleset setting.

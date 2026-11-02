@@ -1,7 +1,9 @@
 from datetime import date
 from typing import Literal
-from pydantic import BaseModel, Field
 from uuid import UUID
+
+from pydantic import BaseModel, Field
+
 
 class PlayerBase(BaseModel):
     first_name: str
@@ -13,11 +15,13 @@ class PlayerBase(BaseModel):
     height_inches: int | None = Field(default=None, gt=0)
     weight_lbs: int | None = Field(default=None, gt=0)
     birth_date: date | None = None
-    bats: Literal['R', 'L', 'S'] | None = None
-    throws: Literal['R', 'L', 'S'] | None = None
+    bats: Literal["R", "L", "S"] | None = None
+    throws: Literal["R", "L", "S"] | None = None
+
 
 class PlayerCreate(PlayerBase):
     pass
+
 
 class PlayerResponse(PlayerBase):
     id: UUID

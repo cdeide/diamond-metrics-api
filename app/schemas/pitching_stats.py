@@ -1,6 +1,8 @@
 from datetime import datetime
-from pydantic import BaseModel, Field
 from uuid import UUID
+
+from pydantic import BaseModel, Field
+
 
 class PitchingStatsBase(BaseModel):
     games_played: int | None = None
@@ -25,12 +27,15 @@ class PitchingStatsBase(BaseModel):
     k_bb_ratio: float | None = None
     babip: float | None = None
 
+
 class PitchingStatsCreate(PitchingStatsBase):
     player_id: UUID
     season: int | None = Field(default=None, ge=1876, le=9999)
 
+
 class PitchingStatsUpdate(PitchingStatsBase):
     pass
+
 
 class PitchingStatsResponse(PitchingStatsBase):
     id: UUID

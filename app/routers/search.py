@@ -9,7 +9,6 @@ from app.schemas.search import SearchResponse
 from app.search.postgres import create_search_backend
 from app.search.service import SearchService, SearchValidationError
 
-
 router = APIRouter(prefix="/search", tags=["search"])
 
 

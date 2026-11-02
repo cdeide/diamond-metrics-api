@@ -2,33 +2,34 @@
 
 Database tests require TEST_DATABASE_URL pointing at the disposable ingestion_test DB.
 """
+
 import copy
 import json
 import os
+import unittest
 from dataclasses import asdict
 from pathlib import Path
-import unittest
 from unittest.mock import patch
-from uuid import UUID
 from urllib.error import HTTPError
+from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
-from app.database import Base
 from app.core.config import settings
-from app.ingestion.contracts import Dataset, TeamRecord, PlayerRecord
-from app.ingestion.mlb import MLBClient, MLBProvider, season_stats, innings_to_outs
-from app.ingestion.service import ImportReport, apply_dataset, run_import, LOCK_ID
-from app.models import Team, Player, BattingStats, PitchingStats, TeamIdentity, PlayerIdentity
-from app.routers.teams import get_team_roster
-from app.routers.batting_stats import get_batting_stats_by_player, get_all_batting_stats
+from app.database import Base
+from app.ingestion.contracts import Dataset, PlayerRecord, TeamRecord
+from app.ingestion.mlb import MLBClient, MLBProvider, innings_to_outs, season_stats
+from app.ingestion.service import LOCK_ID, run_import
+from app.models import BattingStats, PitchingStats, Player, PlayerIdentity, Team, TeamIdentity
+from app.routers.batting_stats import get_all_batting_stats, get_batting_stats_by_player
 from app.routers.pitching_stats import get_pitching_stats_by_player
+from app.routers.teams import get_team_roster
 from app.schemas.team import RosterPlayerResponse
+from app.search.base import MetricTarget, StatFilter
 from app.search.postgres import PostgresSearchBackend
-from app.search.base import StatFilter, MetricTarget
 
 FIXTURE = json.loads((Path(__file__).parent / "fixtures/mlb_people.json").read_text())
 
@@ -36,15 +37,37 @@ FIXTURE = json.loads((Path(__file__).parent / "fixtures/mlb_people.json").read_t
 def dataset(provider="mlb"):
     person = FIXTURE["people"][0]
     return Dataset(
-        provider=provider, season=2026,
-        teams=[TeamRecord(external_id="147", name="Yankees", city="New York",
-                          abbreviation="NYY", league="American", division="East"),
-               TeamRecord(external_id="119", name="Dodgers", city="Los Angeles",
-                          abbreviation="LAD", league="National", division="West")],
-        players=[PlayerRecord(external_id="592450", team_external_id="147",
-                              first_name="Aaron", last_name="Judge", position="RF",
-                              batting=season_stats(person, "hitting", 2026),
-                              pitching=season_stats(person, "pitching", 2026))],
+        provider=provider,
+        season=2026,
+        teams=[
+            TeamRecord(
+                external_id="147",
+                name="Yankees",
+                city="New York",
+                abbreviation="NYY",
+                league="American",
+                division="East",
+            ),
+            TeamRecord(
+                external_id="119",
+                name="Dodgers",
+                city="Los Angeles",
+                abbreviation="LAD",
+                league="National",
+                division="West",
+            ),
+        ],
+        players=[
+            PlayerRecord(
+                external_id="592450",
+                team_external_id="147",
+                first_name="Aaron",
+                last_name="Judge",
+                position="RF",
+                batting=season_stats(person, "hitting", 2026),
+                pitching=season_stats(person, "pitching", 2026),
+            )
+        ],
         roster_team_ids={"147", "119"},
     )
 
@@ -60,17 +83,26 @@ class FixtureProvider:
 class NormalizationTests(unittest.TestCase):
     def test_retries_are_bounded_and_permanent_errors_fail_immediately(self):
         unavailable = HTTPError("https://example.test", 503, "Unavailable", {}, None)
-        with patch("app.ingestion.mlb.urlopen", side_effect=unavailable) as request, patch("app.ingestion.mlb.time.sleep"):
+        with (
+            patch("app.ingestion.mlb.urlopen", side_effect=unavailable) as request,
+            patch("app.ingestion.mlb.time.sleep"),
+        ):
             with self.assertRaises(HTTPError):
                 MLBClient(interval=0, retries=2).get("teams")
             self.assertEqual(request.call_count, 3)
         denied = HTTPError("https://example.test", 403, "Denied", {}, None)
-        with patch("app.ingestion.mlb.urlopen", side_effect=denied) as request, patch("app.ingestion.mlb.time.sleep"):
+        with (
+            patch("app.ingestion.mlb.urlopen", side_effect=denied) as request,
+            patch("app.ingestion.mlb.time.sleep"),
+        ):
             with self.assertRaises(HTTPError):
                 MLBClient(interval=0).get("teams")
             self.assertEqual(request.call_count, 1)
         delayed = HTTPError("https://example.test", 429, "Slow down", {"Retry-After": "120"}, None)
-        with patch("app.ingestion.mlb.urlopen", side_effect=delayed) as request, patch("app.ingestion.mlb.time.sleep"):
+        with (
+            patch("app.ingestion.mlb.urlopen", side_effect=delayed) as request,
+            patch("app.ingestion.mlb.time.sleep"),
+        ):
             with self.assertRaisesRegex(RuntimeError, "retry delay"):
                 MLBClient(interval=0).get("teams")
             self.assertEqual(request.call_count, 1)
@@ -78,7 +110,7 @@ class NormalizationTests(unittest.TestCase):
     def test_totals_do_not_double_count_splits_and_missing_metrics_are_null(self):
         result = dataset().players[0]
         self.assertEqual(result.batting.home_runs, 3)
-        self.assertEqual(result.batting.iso, .350)
+        self.assertEqual(result.batting.iso, 0.350)
         self.assertIsNone(result.batting.war)
         self.assertIsNone(result.batting.ops_plus)
         self.assertEqual(result.pitching.innings_pitched, 6.2)
@@ -102,9 +134,11 @@ class NormalizationTests(unittest.TestCase):
     def test_batching_covers_all_people_and_rejects_partial_response(self):
         client = MLBClient(interval=0)
         calls = []
+
         def get(path, **params):
             calls.append(params)
             return {"people": [{"id": int(i), "stats": []} for i in params["personIds"].split(",")]}
+
         client.get = get
         self.assertEqual(len(client.people([str(i) for i in range(101)], 2026)), 101)
         self.assertEqual([len(c["personIds"].split(",")) for c in calls], [50, 50, 1])
@@ -119,25 +153,48 @@ class NormalizationTests(unittest.TestCase):
         client = MLBClient(interval=0)
         for hydration in ({}, {"stats": None}):
             with self.subTest(hydration=hydration):
-                with patch.object(client, "get", side_effect=[
-                    {"people": [{"id": 675961, **hydration}]}, {"stats": []},
-                ]) as get:
+                with patch.object(
+                    client,
+                    "get",
+                    side_effect=[
+                        {"people": [{"id": 675961, **hydration}]},
+                        {"stats": []},
+                    ],
+                ) as get:
                     person = client.people(["675961"], 2026)[0]
                     self.assertIsNone(season_stats(person, "hitting", 2026))
                     self.assertIsNone(season_stats(person, "pitching", 2026))
-                    get.assert_called_with("people/675961/stats", stats="season",
-                                           group="hitting,pitching", season=2026,
-                                           gameType="R", sportIds=1)
+                    get.assert_called_with(
+                        "people/675961/stats",
+                        stats="season",
+                        group="hitting,pitching",
+                        season=2026,
+                        gameType="R",
+                        sportIds=1,
+                    )
         blocks = FIXTURE["people"][0]["stats"]
-        with patch.object(client, "get", side_effect=[
-            {"people": [{"id": 592450}]}, {"stats": blocks},
-        ]):
+        with patch.object(
+            client,
+            "get",
+            side_effect=[
+                {"people": [{"id": 592450}]},
+                {"stats": blocks},
+            ],
+        ):
             person = client.people(["592450"], 2026)[0]
             self.assertEqual(season_stats(person, "hitting", 2026).home_runs, 3)
         for invalid in ({}, {"stats": None}, {"stats": {}}):
-            with self.subTest(invalid=invalid), patch.object(client, "get", side_effect=[
-                {"people": [{"id": 675961}]}, invalid,
-            ]):
+            with (
+                self.subTest(invalid=invalid),
+                patch.object(
+                    client,
+                    "get",
+                    side_effect=[
+                        {"people": [{"id": 675961}]},
+                        invalid,
+                    ],
+                ),
+            ):
                 with self.assertRaisesRegex(ValueError, "Incomplete season stats"):
                     client.people(["675961"], 2026)
 
@@ -161,13 +218,25 @@ class NormalizationTests(unittest.TestCase):
         class Client:
             def get(self, path, **params):
                 if path == "teams":
-                    return {"teams": [{"id": i, "teamName": f"Club{i}", "locationName": "City",
-                                       "abbreviation": f"T{i}", "league": {"name": "American League"},
-                                       "division": {"name": "American League East"}} for i in range(30)]}
+                    return {
+                        "teams": [
+                            {
+                                "id": i,
+                                "teamName": f"Club{i}",
+                                "locationName": "City",
+                                "abbreviation": f"T{i}",
+                                "league": {"name": "American League"},
+                                "division": {"name": "American League East"},
+                            }
+                            for i in range(30)
+                        ]
+                    }
                 i = int(path.split("/")[1])
                 return {"roster": [{"person": {"id": i + 100}, "position": {"abbreviation": "RF"}}]}
+
             def people(self, ids, season):
                 return [dict(copy.deepcopy(FIXTURE["people"][0]), id=int(i)) for i in ids]
+
         adapter = MLBProvider(Client())
         result = adapter.fetch(2026)
         self.assertEqual(len(result.teams), 30)
@@ -184,16 +253,28 @@ class NormalizationTests(unittest.TestCase):
 
             def get(self, path, **params):
                 if path == "teams":
-                    return {"teams": [{"id": i, "teamName": f"Club{i}", "locationName": "City",
-                                       "abbreviation": f"T{i}", "league": {"name": "American League"},
-                                       "division": {"name": "American League East"}} for i in range(30)]}
+                    return {
+                        "teams": [
+                            {
+                                "id": i,
+                                "teamName": f"Club{i}",
+                                "locationName": "City",
+                                "abbreviation": f"T{i}",
+                                "league": {"name": "American League"},
+                                "division": {"name": "American League East"},
+                            }
+                            for i in range(30)
+                        ]
+                    }
                 team = int(path.split("/")[1])
                 if self.empty and team == 0:
                     return {"roster": []}
                 entries = [
-                    {"person": {"id": team * 100 + i},
-                     "position": {"abbreviation": "P"},
-                     "status": {"description": "Active" if i < 40 else "Injured 60-Day"}}
+                    {
+                        "person": {"id": team * 100 + i},
+                        "position": {"abbreviation": "P"},
+                        "status": {"description": "Active" if i < 40 else "Injured 60-Day"},
+                    }
                     for i in range(50 if team == 0 else 1)
                 ]
                 if self.duplicate and team == 0:
@@ -217,13 +298,21 @@ class NormalizationTests(unittest.TestCase):
             adapter.fetch(2026)
 
 
-@unittest.skipUnless(os.environ.get("TEST_DATABASE_URL"), "Requires isolated ingestion_test database")
+@unittest.skipUnless(
+    os.environ.get("TEST_DATABASE_URL"), "Requires isolated ingestion_test database"
+)
 class PersistenceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         url = make_url(os.environ["TEST_DATABASE_URL"])
-        if url.database != "ingestion_test" or url.host not in {"127.0.0.1", "localhost"} or url.port != 55439:
-            raise RuntimeError("Refusing database tests outside disposable localhost:55439/ingestion_test")
+        if (
+            url.database != "ingestion_test"
+            or url.host not in {"127.0.0.1", "localhost"}
+            or url.port != 55439
+        ):
+            raise RuntimeError(
+                "Refusing database tests outside disposable localhost:55439/ingestion_test"
+            )
         cls.engine = create_engine(url)
 
     @classmethod
@@ -251,8 +340,17 @@ class PersistenceTests(unittest.TestCase):
             self.assertEqual(db.query(Team).count(), 0)
         self.run_fixture()
         with Session(self.engine) as db:
-            ids = {model: [r.id for r in db.query(model)] for model in
-                   [Team, Player, BattingStats, PitchingStats, TeamIdentity, PlayerIdentity]}
+            ids = {
+                model: [r.id for r in db.query(model)]
+                for model in [
+                    Team,
+                    Player,
+                    BattingStats,
+                    PitchingStats,
+                    TeamIdentity,
+                    PlayerIdentity,
+                ]
+            }
             all_ids = [i for group in ids.values() for i in group]
             self.assertTrue(all(isinstance(i, UUID) and i.version == 4 for i in all_ids))
             self.assertEqual(len(all_ids), len(set(all_ids)))
@@ -268,13 +366,27 @@ class PersistenceTests(unittest.TestCase):
 
     def test_seed_reconciliation_clears_fake_metrics_and_preserves_curated_image(self):
         with Session(self.engine) as db:
-            team = Team(name="Yankees", city="New York", abbreviation="NYY", league="American", division="East")
-            db.add(team); db.flush()
-            player = Player(first_name="Aaron", last_name="Judge", position="RF", team_id=team.id,
-                            photo_url="https://example.org/curated.png")
-            db.add(player); db.flush()
+            team = Team(
+                name="Yankees",
+                city="New York",
+                abbreviation="NYY",
+                league="American",
+                division="East",
+            )
+            db.add(team)
+            db.flush()
+            player = Player(
+                first_name="Aaron",
+                last_name="Judge",
+                position="RF",
+                team_id=team.id,
+                photo_url="https://example.org/curated.png",
+            )
+            db.add(player)
+            db.flush()
             stat = BattingStats(player_id=player.id, war=99, ops_plus=100)
-            db.add(stat); db.flush()
+            db.add(stat)
+            db.flush()
             ids = team.id, player.id, stat.id
             db.commit()
         self.run_fixture()
@@ -342,8 +454,15 @@ class PersistenceTests(unittest.TestCase):
     def test_second_provider_crosswalk_preserves_uuids_and_namespaces_ids(self):
         self.run_fixture()
         with Session(self.engine) as db:
-            crosswalk = {("other", "teams", row.external_id): row.team_id for row in db.query(TeamIdentity)}
-            crosswalk.update({("other", "players", row.external_id): row.player_id for row in db.query(PlayerIdentity)})
+            crosswalk = {
+                ("other", "teams", row.external_id): row.team_id for row in db.query(TeamIdentity)
+            }
+            crosswalk.update(
+                {
+                    ("other", "players", row.external_id): row.player_id
+                    for row in db.query(PlayerIdentity)
+                }
+            )
             player_id = db.query(Player).one().id
         other = dataset("other")
         with self.assertRaises(ValueError):

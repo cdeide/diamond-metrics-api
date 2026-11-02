@@ -1,7 +1,10 @@
 """Provider-neutral boundary. External IDs never serve as database keys."""
+
 from datetime import date
 from typing import Protocol
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
 from app.schemas.batting_stats import BattingStatsBase
 from app.schemas.pitching_stats import PitchingStatsBase
 

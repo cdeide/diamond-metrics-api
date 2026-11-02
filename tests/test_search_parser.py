@@ -15,17 +15,13 @@ class SearchParserTests(unittest.TestCase):
     def test_supports_every_comparison_operator(self):
         for comparison in [">", ">=", "<", "<=", "="]:
             with self.subTest(comparison=comparison):
-                self.assertEqual(
-                    parse_stat_filter(f"HR {comparison} 30").operator, comparison
-                )
+                self.assertEqual(parse_stat_filter(f"HR {comparison} 30").operator, comparison)
 
     def test_war_targets_batting_and_pitching(self):
         parsed = parse_stat_filter("WAR > 5")
 
         self.assertEqual(len(parsed.targets), 2)
-        self.assertEqual(
-            {target.model_name for target in parsed.targets}, {"batting", "pitching"}
-        )
+        self.assertEqual({target.model_name for target in parsed.targets}, {"batting", "pitching"})
 
     def test_plain_text_is_not_a_filter(self):
         self.assertIsNone(parse_stat_filter("Aaron Judge"))

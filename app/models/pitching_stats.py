@@ -1,8 +1,11 @@
 import uuid
-from sqlalchemy import Column, Integer, Float, ForeignKey, String, DateTime, UniqueConstraint
+
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
+
 from app.database import Base
+
 
 class PitchingStats(Base):
     __tablename__ = "pitching_stats"

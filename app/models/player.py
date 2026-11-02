@@ -1,8 +1,11 @@
 import uuid
-from sqlalchemy import Column, String, Integer, ForeignKey, Date, Boolean, DateTime
+
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Integer, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
+
 from app.database import Base
+
 
 class Player(Base):
     __tablename__ = "players"

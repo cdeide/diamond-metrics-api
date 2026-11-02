@@ -4,14 +4,13 @@ from collections.abc import Callable
 from sqlalchemy import case, func, literal, or_
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.batting_stats import BattingStats
 from app.models.pitching_stats import PitchingStats
 from app.models.player import Player
 from app.models.team import Team
 from app.schemas.search import MatchedStat, SearchResult
-from app.search.base import MetricTarget, StatFilter
-from app.core.config import settings
-
+from app.search.base import StatFilter
 
 COMPARISONS: dict[str, Callable] = {
     ">": operator.gt,
@@ -57,9 +56,7 @@ class PostgresSearchBackend:
 
         player_first_name = func.lower(Player.first_name)
         player_last_name = func.lower(Player.last_name)
-        player_full_name = func.lower(
-            Player.first_name + literal(" ") + Player.last_name
-        )
+        player_full_name = func.lower(Player.first_name + literal(" ") + Player.last_name)
         player_fields = [player_first_name, player_last_name, player_full_name]
         player_rank = case(
             (or_(*(field == term for field in player_fields)), 0),
@@ -124,7 +121,9 @@ class PostgresSearchBackend:
                 self.db.query(Player, Team, column.label("matched_value"))
                 .join(model, model.player_id == Player.id)
                 .join(Team, Player.team_id == Team.id)
-                .filter(model.season == settings.active_season, compare(column, stat_filter.threshold))
+                .filter(
+                    model.season == settings.active_season, compare(column, stat_filter.threshold)
+                )
                 .order_by(
                     ordering,
                     func.lower(Player.first_name + literal(" ") + Player.last_name),
@@ -160,7 +159,9 @@ class PostgresSearchBackend:
                     team_id=team.id,
                     matched_stats=[match],
                 )
-                sort_value = numeric_value if stat_filter.operator in {"<", "<="} else -numeric_value
+                sort_value = (
+                    numeric_value if stat_filter.operator in {"<", "<="} else -numeric_value
+                )
                 players[player_key] = (result, sort_value)
 
         ordered = sorted(

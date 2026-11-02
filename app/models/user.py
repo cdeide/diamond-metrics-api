@@ -1,7 +1,10 @@
 import uuid
-from sqlalchemy import Column, String, Boolean
+
+from sqlalchemy import Boolean, Column, String
 from sqlalchemy.dialects.postgresql import UUID
+
 from app.database import Base
+
 
 class User(Base):
     __tablename__ = "users"

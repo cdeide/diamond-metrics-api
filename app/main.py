@@ -1,14 +1,13 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.routers import teams, players, batting_stats, pitching_stats, search
-from app.routers import auth
+
 from app.core.config import settings
-from app.routers import games
+from app.routers import auth, batting_stats, games, pitching_stats, players, search, teams
 
 app = FastAPI(
     title="Diamond Metrics API",
     description="Baseball stats and roster management API",
-    version="0.1.0"
+    version="0.1.0",
 )
 
 # Expo Web supports loopback origins and LAN browsers during development.
@@ -19,7 +18,9 @@ app.add_middleware(
         r"http://(?:localhost|127\.0\.0\.1|10(?:\.[0-9]{1,3}){3}|"
         r"192\.168(?:\.[0-9]{1,3}){2}|172\.(?:1[6-9]|2[0-9]|3[01])"
         r"(?:\.[0-9]{1,3}){2}):[0-9]+"
-    ) if settings.debug else None,
+    )
+    if settings.debug
+    else None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -32,6 +33,7 @@ app.include_router(batting_stats.router)
 app.include_router(pitching_stats.router)
 app.include_router(search.router)
 app.include_router(games.router)
+
 
 @app.get("/health")
 def health_check():

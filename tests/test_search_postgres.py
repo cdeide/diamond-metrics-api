@@ -1,7 +1,7 @@
 import unittest
 import uuid
-from app.core.config import settings
 
+from app.core.config import settings
 from app.database import SessionLocal
 from app.models.batting_stats import BattingStats
 from app.models.pitching_stats import PitchingStats
@@ -44,10 +44,24 @@ class PostgresSearchTests(unittest.TestCase):
         self.db.flush()
         self.db.add_all(
             [
-                BattingStats(player_id=self.high_player.id, season=settings.active_season, home_runs=45, war=6.2),
-                BattingStats(player_id=self.low_player.id, season=settings.active_season, home_runs=35, war=1.0),
-                PitchingStats(player_id=self.high_player.id, season=settings.active_season, era=2.5, war=5.5),
-                PitchingStats(player_id=self.low_player.id, season=settings.active_season, era=3.5, war=6.0),
+                BattingStats(
+                    player_id=self.high_player.id,
+                    season=settings.active_season,
+                    home_runs=45,
+                    war=6.2,
+                ),
+                BattingStats(
+                    player_id=self.low_player.id,
+                    season=settings.active_season,
+                    home_runs=35,
+                    war=1.0,
+                ),
+                PitchingStats(
+                    player_id=self.high_player.id, season=settings.active_season, era=2.5, war=5.5
+                ),
+                PitchingStats(
+                    player_id=self.low_player.id, season=settings.active_season, era=3.5, war=6.0
+                ),
             ]
         )
         self.db.flush()
@@ -90,7 +104,9 @@ class PostgresSearchTests(unittest.TestCase):
 
         stat_filter = parse_stat_filter("HR > 9998")
         all_results = self.backend.search_stats(stat_filter, 50)
-        self.assertEqual([result.id for result in all_results], [self.high_player.id, self.low_player.id])
+        self.assertEqual(
+            [result.id for result in all_results], [self.high_player.id, self.low_player.id]
+        )
         self.assertEqual(self.backend.search_stats(stat_filter, 1), all_results[:1])
 
     def test_war_returns_player_once_with_each_matching_stat(self):
