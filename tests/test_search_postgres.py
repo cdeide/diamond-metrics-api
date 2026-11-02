@@ -78,6 +78,21 @@ class PostgresSearchTests(unittest.TestCase):
         self.assertEqual(values, sorted(values, reverse=True))
         self.assertEqual(limited_results, all_results[:1])
 
+    def test_stat_limit_uses_same_tie_breaker_as_full_results(self):
+        self.high_player.first_name = "Aaron"
+        self.high_player.last_name = "Zulu"
+        self.low_player.first_name = "Zulu"
+        self.low_player.last_name = "Aaron"
+        self.db.query(BattingStats).filter(
+            BattingStats.player_id.in_([self.high_player.id, self.low_player.id])
+        ).update({BattingStats.home_runs: 9999}, synchronize_session=False)
+        self.db.flush()
+
+        stat_filter = parse_stat_filter("HR > 9998")
+        all_results = self.backend.search_stats(stat_filter, 50)
+        self.assertEqual([result.id for result in all_results], [self.high_player.id, self.low_player.id])
+        self.assertEqual(self.backend.search_stats(stat_filter, 1), all_results[:1])
+
     def test_war_returns_player_once_with_each_matching_stat(self):
         results = self.backend.search_stats(parse_stat_filter("WAR > 5"), 20)
         high_result = next(result for result in results if result.id == self.high_player.id)

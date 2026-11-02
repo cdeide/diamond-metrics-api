@@ -125,7 +125,11 @@ class PostgresSearchBackend:
                 .join(model, model.player_id == Player.id)
                 .join(Team, Player.team_id == Team.id)
                 .filter(model.season == settings.active_season, compare(column, stat_filter.threshold))
-                .order_by(ordering, func.lower(Player.last_name), func.lower(Player.first_name))
+                .order_by(
+                    ordering,
+                    func.lower(Player.first_name + literal(" ") + Player.last_name),
+                    Player.id,
+                )
                 .limit(limit)
                 .all()
             )
@@ -160,7 +164,8 @@ class PostgresSearchBackend:
                 players[player_key] = (result, sort_value)
 
         ordered = sorted(
-            players.values(), key=lambda item: (item[1], item[0].title.casefold())
+            players.values(),
+            key=lambda item: (item[1], item[0].title.casefold(), str(item[0].id)),
         )
         return [result for result, _ in ordered[:limit]]
 

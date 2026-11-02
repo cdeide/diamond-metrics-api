@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.routers import teams, players, batting_stats, pitching_stats, search
 from app.routers import auth
+from app.core.config import settings
 from app.routers import games
 
 app = FastAPI(
@@ -10,10 +11,15 @@ app = FastAPI(
     version="0.1.0"
 )
 
-# Expo Web is served from a separate local origin during development.
+# Expo Web supports loopback origins and LAN browsers during development.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:8081", "http://127.0.0.1:8081"],
+    allow_origin_regex=(
+        r"http://(?:localhost|127\.0\.0\.1|10(?:\.[0-9]{1,3}){3}|"
+        r"192\.168(?:\.[0-9]{1,3}){2}|172\.(?:1[6-9]|2[0-9]|3[01])"
+        r"(?:\.[0-9]{1,3}){2}):[0-9]+"
+    ) if settings.debug else None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
