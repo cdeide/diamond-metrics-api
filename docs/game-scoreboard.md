@@ -32,6 +32,6 @@ The worker refreshes today's slate and yesterday's unresolved games. Advisory lo
 
 ## Visual previews and checks
 
-For fixture cards without depending on current live games, set `$env:EXPO_PUBLIC_GAMES_PREVIEW='1'` in the mobile terminal before `npm run dev:web` / `npm run dev:phone`. Clear it with `Remove-Item Env:EXPO_PUBLIC_GAMES_PREVIEW` and reload to return to real data. This flag is honored only in development. The strip also accepts a `previewSlate` prop for isolated loading/state previews.
+For fixture cards without depending on current live games, set `EXPO_PUBLIC_GAMES_PREVIEW=1` in the mobile repo's ignored `.env.local` and restart Expo. Set it to `0` (or remove it) and restart to return to real data. Alternatively, set `$env:EXPO_PUBLIC_GAMES_PREVIEW='1'` in the mobile terminal before `npm run dev:web` / `npm run dev:phone`. This flag is honored only in development. The mobile API client supplies eight fictional snapshots in the full `/games` response format, with real MLB team metadata and logos, refreshed Eastern dates, and no database writes. Scores and game IDs are fictional. The strip accepts a `previewSlate` prop for isolated loading/state previews. See the mobile README for scenario details.
 
 Run API fixture tests with `.\venv\Scripts\python.exe -m unittest tests.test_games`. Database tests require `TEST_DATABASE_URL` pointing at disposable PostgreSQL `localhost:55439/ingestion_test`; they reject other targets. Run display tests from mobile with `node --experimental-default-type=module --test tests/game-display.test.mjs`.
