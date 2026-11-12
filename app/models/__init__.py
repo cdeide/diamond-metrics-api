@@ -7,6 +7,9 @@ from app.models.team import Team
 from app.models.user import User
 
 __all__ = [
+    "AuthSession",
+    "AuthThrottle",
+    "RefreshToken",
     "Team",
     "Player",
     "User",
@@ -17,3 +20,4 @@ __all__ = [
     "Game",
     "GameSlateSync",
 ]
+from app.models.auth import AuthSession, AuthThrottle, RefreshToken

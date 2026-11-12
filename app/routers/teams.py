@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import settings
-from app.core.dependencies import get_current_active_user
+from app.core.dependencies import get_current_admin
 from app.database import get_db
 from app.models.batting_stats import BattingStats
 from app.models.pitching_stats import PitchingStats
@@ -33,7 +33,7 @@ def get_team(team_id: UUID, db: Session = Depends(get_db)):
 def create_team(
     team: TeamCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(get_current_admin),
 ):
     db_team = Team(**team.model_dump())
     db.add(db_team)

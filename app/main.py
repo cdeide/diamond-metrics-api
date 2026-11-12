@@ -13,7 +13,7 @@ app = FastAPI(
 # Expo Web supports loopback origins and LAN browsers during development.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:8081", "http://127.0.0.1:8081"],
+    allow_origins=settings.auth_browser_origins,
     allow_origin_regex=(
         r"http://(?:localhost|127\.0\.0\.1|10(?:\.[0-9]{1,3}){3}|"
         r"192\.168(?:\.[0-9]{1,3}){2}|172\.(?:1[6-9]|2[0-9]|3[01])"

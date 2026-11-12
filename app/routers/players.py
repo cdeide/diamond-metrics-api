@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_active_user
+from app.core.dependencies import get_current_admin
 from app.database import get_db
 from app.models.player import Player
 from app.models.user import User
@@ -29,7 +29,7 @@ def get_player(player_id: UUID, db: Session = Depends(get_db)):
 def create_player(
     player: PlayerCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(get_current_admin),
 ):
     db_player = Player(**player.model_dump())
     db.add(db_player)

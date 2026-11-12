@@ -60,6 +60,7 @@ def main():
                 "tests.test_search_parser",
                 "tests.test_ingestion",
                 "tests.test_games",
+                "tests.test_auth",
             ]
         )
     for command in commands:

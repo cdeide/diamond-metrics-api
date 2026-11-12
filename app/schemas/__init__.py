@@ -6,9 +6,20 @@ from app.schemas.pitching_stats import (
 )
 from app.schemas.player import PlayerCreate, PlayerResponse
 from app.schemas.team import TeamCreate, TeamResponse
-from app.schemas.user import Token, TokenData, UserCreate, UserResponse
+from app.schemas.user import (
+    BrowserToken,
+    RefreshRequest,
+    Token,
+    TokenData,
+    UserCreate,
+    UserPreferences,
+    UserResponse,
+)
 
 __all__ = [
+    "BrowserToken",
+    "RefreshRequest",
+    "UserPreferences",
     "TeamCreate",
     "TeamResponse",
     "PlayerCreate",
