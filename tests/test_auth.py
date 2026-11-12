@@ -13,10 +13,11 @@ import bcrypt
 from fastapi.testclient import TestClient
 from jose import jwt
 from pydantic import ValidationError
-from sqlalchemy import create_engine, delete, select
+from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
+from app.auth.service import token_hash
 from app.core.config import settings
 from app.core.security import create_access_token, get_password_hash, verify_password
 from app.database import Base, get_db
@@ -300,6 +301,181 @@ class AuthPersistenceTests(unittest.TestCase):
         self.assertEqual(sorted(r.status_code for r in results), [200, 401])
         winner = next(r.json() for r in results if r.status_code == 200)
         self.assertEqual(self.me(winner["access_token"]).status_code, 401)
+
+    def test_successful_logins_share_account_limit_across_aliases_and_transports(self):
+        self.register()
+        with patch.object(settings, "auth_login_account_limit", 2):
+            first = self.login().json()
+            self.assertEqual(self.login("fan@example.com", browser=True).status_code, 200)
+            blocked = self.login(" FAN ")
+            self.assertEqual(blocked.status_code, 429)
+            self.assertGreater(int(blocked.headers["retry-after"]), 0)
+            with Session(self.engine) as db:
+                self.assertEqual(db.scalar(select(func.count()).select_from(AuthSession)), 2)
+                self.assertEqual(db.scalar(select(func.count()).select_from(RefreshToken)), 2)
+                for row in db.scalars(select(AuthThrottle)):
+                    row.window_start -= timedelta(hours=2)
+                db.commit()
+            self.assertEqual(self.login().status_code, 200)
+            self.assertEqual(self.me(first["access_token"]).status_code, 200)
+
+    def test_successful_logins_count_toward_identifier_and_ip_limits(self):
+        self.register()
+        self.register(username="second", email="second@example.com")
+        with patch.object(settings, "auth_login_identifier_limit", 1):
+            self.assertEqual(self.login().status_code, 200)
+            self.assertEqual(self.login(" FAN ").status_code, 429)
+        with patch.object(settings, "auth_login_ip_limit", 1):
+            self.assertEqual(self.login("second").status_code, 429)
+        with Session(self.engine) as db:
+            self.assertEqual(db.scalar(select(func.count()).select_from(AuthSession)), 1)
+
+    def test_concurrent_alias_logins_cannot_exceed_account_limit(self):
+        self.register()
+
+        def sign_in(identifier):
+            return self.client.post(
+                "/auth/login",
+                data={"username": identifier, "password": PASSWORD},
+                headers={"x-test-ip": identifier},
+            )
+
+        with (
+            patch.object(settings, "auth_login_account_limit", 1),
+            patch("app.routers.auth.client_ip", lambda request: request.headers["x-test-ip"]),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            responses = list(executor.map(sign_in, ["fan", "fan@example.com"]))
+        self.assertEqual(sorted(response.status_code for response in responses), [200, 429])
+        with Session(self.engine) as db:
+            self.assertEqual(db.scalar(select(func.count()).select_from(AuthSession)), 1)
+            self.assertEqual(db.scalar(select(func.count()).select_from(RefreshToken)), 1)
+
+    def test_failed_token_creation_rolls_back_session_and_issuance_counters(self):
+        self.register()
+        with (
+            patch.object(settings, "auth_login_account_limit", 1),
+            patch.object(settings, "auth_login_identifier_limit", 1),
+            patch.object(settings, "auth_login_ip_limit", 1),
+        ):
+            with patch(
+                "app.auth.service.issue_tokens", side_effect=RuntimeError("Issuance failed")
+            ):
+                with self.assertRaisesRegex(RuntimeError, "Issuance failed"):
+                    self.login()
+            self.assertEqual(self.login().status_code, 200)
+        with Session(self.engine) as db:
+            self.assertEqual(db.scalar(select(func.count()).select_from(AuthSession)), 1)
+            self.assertEqual(db.scalar(select(func.count()).select_from(RefreshToken)), 1)
+
+    def test_refresh_account_limit_preserves_cookie_and_replay_detection(self):
+        self.register()
+        native = self.login().json()
+        browser = self.login(browser=True).json()
+        cookie = self.client.cookies.get("dm_refresh")
+        with patch.object(settings, "auth_refresh_account_limit", 1):
+            rotated = self.client.post(
+                "/auth/refresh", json={"refresh_token": native["refresh_token"]}
+            )
+            self.assertEqual(rotated.status_code, 200)
+            blocked = self.client.post("/auth/browser/refresh", headers=self.browser_headers())
+            self.assertEqual(blocked.status_code, 429)
+            self.assertIn("retry-after", blocked.headers)
+            self.assertNotIn("set-cookie", blocked.headers)
+            self.assertEqual(self.client.cookies.get("dm_refresh"), cookie)
+            with Session(self.engine) as db:
+                self.assertIsNone(db.get(RefreshToken, token_hash(cookie)).consumed_at)
+                self.assertEqual(db.scalar(select(func.count()).select_from(RefreshToken)), 3)
+            # Exhausted quotas must not hide reuse or prevent logout.
+            self.assertEqual(
+                self.client.post(
+                    "/auth/refresh", json={"refresh_token": native["refresh_token"]}
+                ).status_code,
+                401,
+            )
+            self.assertEqual(self.me(rotated.json()["access_token"]).status_code, 401)
+            self.assertEqual(self.me(browser["access_token"]).status_code, 200)
+            with Session(self.engine) as db:
+                for row in db.scalars(select(AuthThrottle)):
+                    row.window_start -= timedelta(hours=2)
+                db.commit()
+            self.assertEqual(
+                self.client.post(
+                    "/auth/browser/refresh", headers=self.browser_headers()
+                ).status_code,
+                200,
+            )
+            self.assertEqual(
+                self.client.post(
+                    "/auth/browser/logout", headers=self.browser_headers()
+                ).status_code,
+                204,
+            )
+
+    def test_refresh_session_limit_does_not_consume_the_retry_token(self):
+        self.register()
+        first, second = self.login().json(), self.login().json()
+        with patch.object(settings, "auth_refresh_session_limit", 1):
+            rotated = self.client.post(
+                "/auth/refresh", json={"refresh_token": first["refresh_token"]}
+            ).json()
+            body = {"refresh_token": rotated["refresh_token"]}
+            self.assertEqual(self.client.post("/auth/refresh", json=body).status_code, 429)
+            self.assertEqual(
+                self.client.post(
+                    "/auth/refresh", json={"refresh_token": second["refresh_token"]}
+                ).status_code,
+                200,
+            )
+            with Session(self.engine) as db:
+                self.assertIsNone(
+                    db.get(RefreshToken, token_hash(rotated["refresh_token"])).consumed_at
+                )
+                for row in db.scalars(select(AuthThrottle)):
+                    row.window_start -= timedelta(hours=2)
+                db.commit()
+            self.assertEqual(self.client.post("/auth/refresh", json=body).status_code, 200)
+
+    def test_refresh_ip_limit_applies_across_accounts(self):
+        self.register()
+        self.register(username="second", email="second@example.com")
+        first, second = self.login().json(), self.login("second").json()
+        with patch.object(settings, "auth_refresh_ip_limit", 1):
+            self.assertEqual(
+                self.client.post(
+                    "/auth/refresh", json={"refresh_token": first["refresh_token"]}
+                ).status_code,
+                200,
+            )
+            self.assertEqual(
+                self.client.post(
+                    "/auth/refresh", json={"refresh_token": second["refresh_token"]}
+                ).status_code,
+                429,
+            )
+            self.assertEqual(
+                self.client.post(
+                    "/auth/logout", json={"refresh_token": second["refresh_token"]}
+                ).status_code,
+                204,
+            )
+
+    def test_concurrent_sessions_cannot_exceed_account_refresh_limit(self):
+        self.register()
+        tokens = [self.login().json(), self.login().json()]
+        with patch.object(settings, "auth_refresh_account_limit", 1):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                responses = list(
+                    executor.map(
+                        lambda token: self.client.post(
+                            "/auth/refresh", json={"refresh_token": token["refresh_token"]}
+                        ),
+                        tokens,
+                    )
+                )
+            self.assertEqual(sorted(response.status_code for response in responses), [200, 429])
+        with Session(self.engine) as db:
+            self.assertEqual(db.scalar(select(func.count()).select_from(RefreshToken)), 3)
 
     def test_ip_registration_limits_and_window_expiration(self):
         self.register()

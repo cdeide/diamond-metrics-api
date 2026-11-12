@@ -72,9 +72,11 @@ def login(
 
 
 @router.post("/refresh", response_model=Token)
-def refresh(body: RefreshRequest, response: Response, db: Session = Depends(get_db)):
+def refresh(
+    body: RefreshRequest, request: Request, response: Response, db: Session = Depends(get_db)
+):
     no_store(response)
-    return service.refresh(db, body.refresh_token, "native")
+    return service.refresh(db, body.refresh_token, "native", client_ip(request))
 
 
 @router.post("/logout", status_code=204)
@@ -99,7 +101,8 @@ def browser_login(
 @router.post("/browser/refresh", response_model=BrowserToken, dependencies=[Depends(browser_guard)])
 def browser_refresh(request: Request, response: Response, db: Session = Depends(get_db)):
     return browser_tokens(
-        response, service.refresh(db, request.cookies.get(COOKIE_NAME, ""), "browser")
+        response,
+        service.refresh(db, request.cookies.get(COOKIE_NAME, ""), "browser", client_ip(request)),
     )
 
 

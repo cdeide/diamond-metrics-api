@@ -44,7 +44,12 @@ def lock_windows(db: Session, windows: list[tuple[str, str, int, int]]) -> list[
     return rows
 
 
-def record_attempts(db: Session, rows: list[AuthThrottle]):
+def increment_attempts(rows: list[AuthThrottle]):
+    """Count work within the caller's transaction, retaining its advisory locks."""
     for row in rows:
         row.attempts += 1
+
+
+def record_attempts(db: Session, rows: list[AuthThrottle]):
+    increment_attempts(rows)
     db.commit()

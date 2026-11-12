@@ -163,8 +163,12 @@ tokens. A shared, non-secret session revision also guards protected requests and
 logout, including when a suspended tab misses a broadcast. An old request cannot
 refresh with another account's cookie and replay a preference change against it.
 Persistent browser authentication requires a secure context (HTTPS or
-localhost), Web Locks, and a modern browser. Unsupported contexts show an actionable
-error rather than silently using insecure token storage.
+localhost), Web Locks, and a modern browser. Unsupported contexts allow onboarding
+and remembered guest access, using the separate `@diamond-metrics/guest-preferences-v1`
+key and an in-process queue. They do not subscribe to account broadcasts or mutate
+account storage/cookies. Sign-in and signup fail with an actionable error before
+any authentication request; upgrading to a supported browser uses the normal
+account preferences key again.
 
 The native adapter serializes session mutations in process; both platforms share
 one refresh promise per controller. A protected request retries at most once after
@@ -221,8 +225,11 @@ block skipping setup. Signup and login are separate requests: if the account is
 created but login fails, the form switches to sign-in and reports that creation
 succeeded instead of submitting registration again.
 
-Transient refresh/network failures preserve credentials and offer retry or explicit
-guest access. A rejected session clears local account credentials. Logout clears
+Transient refresh/network failures (including issuance throttling) preserve credentials
+and offer retry or explicit guest access. A missing native SecureStore token returns
+to sign-in without sending an invalid refresh request; a storage read failure remains
+retryable. Browser sessions still refresh with a null JavaScript credential because
+the browser owns the HttpOnly cookie. A rejected session clears local account credentials. Logout clears
 account UI immediately, records pending revocation, and attempts server logout.
 While offline, the latest native refresh token or browser cookie remains solely
 to complete revocation. Startup/login must finish pending revocation before
@@ -298,9 +305,13 @@ Environment names map to [Settings](../../app/core/config.py):
 | `SECRET_KEY` | Required | Private JWT signing key; rotating it invalidates access JWTs |
 | `AUTH_ACCESS_MINUTES` | `15` | Access JWT lifetime |
 | `AUTH_SESSION_DAYS` | `30` | Absolute refresh-session lifetime |
-| `AUTH_LOGIN_IDENTIFIER_LIMIT` | `10` | Failed logins per normalized identifier/15 minutes |
-| `AUTH_LOGIN_IP_LIMIT` | `100` | Failed logins per client IP/15 minutes |
+| `AUTH_LOGIN_IDENTIFIER_LIMIT` | `10` | Successful and failed logins per normalized identifier/15 minutes |
+| `AUTH_LOGIN_IP_LIMIT` | `100` | Successful and failed logins per client IP/15 minutes |
 | `AUTH_REGISTER_IP_LIMIT` | `10` | Registration attempts per client IP/hour |
+| `AUTH_LOGIN_ACCOUNT_LIMIT` | `20` | Successful logins per local account UUID/hour, shared across aliases and transports |
+| `AUTH_REFRESH_ACCOUNT_LIMIT` | `120` | Successful rotations per account/hour, shared across sessions and transports |
+| `AUTH_REFRESH_SESSION_LIMIT` | `60` | Successful rotations per session/hour |
+| `AUTH_REFRESH_IP_LIMIT` | `600` | Successful rotations per client IP/hour |
 | `AUTH_BROWSER_ORIGINS` | JSON list of localhost:8081 and 127.0.0.1:8081 HTTP origins | Exact browser-auth origin allowlist and CORS origins |
 | `AUTH_COOKIE_SECURE` | `true` | Require HTTPS for refresh cookie; set false only for explicit local HTTP testing |
 | `EXPO_PUBLIC_API_URL` | Mobile default `http://localhost:8000` | Mobile API destination; never put secrets in Expo public variables |
@@ -324,7 +335,14 @@ raw tokens. Operational diagnostics should use status, route, and non-secret IDs
 
 Throttling uses fixed windows starting with the first attempt. Advisory locks are
 acquired in deterministic order to serialize concurrent workers without deadlock.
-Successful login does not add failures or reset existing windows. Validated
+Successful login counts toward identifier/IP limits and a separate account issuance
+limit; it never resets existing windows. Rotation limits count only successful
+issuance, after session, transport, active-user, and replay validation. Counter
+increments commit in the same transaction as session/token creation. A 429 rolls
+back without consuming the refresh token or replacing the browser cookie, so the
+same credential can be retried after `Retry-After`. Replay still revokes the session
+even when its issuance quota is exhausted, and logout is never issuance-throttled.
+These limits bound issuance rate; expired-record cleanup remains necessary. Validated
 registration attempts count even if identity/team validation later fails. Window
 keys hash the category plus identifier/IP; they are not raw identifiers, but these
 hashes should still be treated as potentially identifying operational data.
@@ -375,9 +393,9 @@ job is installed automatically by this feature.
 | Missing users/auth column or table | Apply the migration to the correct database |
 | Browser login/refresh 403 | Exact Origin, `X-Diamond-CSRF`, allowlist and preflight |
 | Browser login works but reload fails | Cookie acceptance, Secure flag, consistent hostname/site, storage access |
-| Browser says Web Locks unavailable | Use HTTPS/localhost and a supported browser |
+| Browser says Web Locks unavailable | Guest browsing remains available; use HTTPS/localhost and a supported browser to sign in |
 | Session ends after refresh replay | Ensure clients serialize rotation and persist replacement tokens |
-| 429 | Wait for `Retry-After`; inspect identifier/IP limits and proxy configuration |
+| 429 | Wait for `Retry-After`; inspect identifier/account/session/IP limits and proxy configuration |
 | Ordinary user receives 403 on shared-data writes | Expected; grant only intended operators administrator status |
 | Account created but automatic sign-in failed | Use sign-in; do not create the same account again |
 

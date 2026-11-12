@@ -8,7 +8,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth.throttle import lock_windows, record_attempts
+from app.auth.throttle import increment_attempts, lock_windows, record_attempts
 from app.core.config import settings
 from app.core.security import create_access_token, get_password_hash, password_hash
 from app.models.auth import AuthSession, RefreshToken
@@ -99,6 +99,10 @@ def login(db: Session, identifier: str, password: str, ip: str, client_type: str
     if not user or not valid or not user.is_active:
         record_attempts(db, windows)
         raise unauthorized()
+    issuance_windows = lock_windows(
+        db, [("login-account", str(user.id), settings.auth_login_account_limit, 3600)]
+    )
+    increment_attempts(windows + issuance_windows)
     if updated_hash:
         user.hashed_password = updated_hash
     now = datetime.now(timezone.utc)
@@ -128,7 +132,7 @@ def locked_refresh_session(db: Session, raw: str, client_type: str):
     return session, token
 
 
-def refresh(db: Session, raw: str, client_type: str) -> dict:
+def refresh(db: Session, raw: str, client_type: str, ip: str) -> dict:
     session, token = locked_refresh_session(db, raw, client_type)
     now = datetime.now(timezone.utc)
     if session is None or session.revoked_at or session.expires_at <= now:
@@ -139,6 +143,15 @@ def refresh(db: Session, raw: str, client_type: str) -> dict:
         session.revoked_at = now
         db.commit()
         raise unauthorized()
+    windows = lock_windows(
+        db,
+        [
+            ("refresh-account", str(user.id), settings.auth_refresh_account_limit, 3600),
+            ("refresh-session", str(session.id), settings.auth_refresh_session_limit, 3600),
+            ("refresh-ip", ip, settings.auth_refresh_ip_limit, 3600),
+        ],
+    )
+    increment_attempts(windows)
     token.consumed_at = now
     result = issue_tokens(db, session)
     db.commit()
