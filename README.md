@@ -233,6 +233,12 @@ other targets. See [game scoreboard](docs/game-scoreboard.md) for details.
 
 ## Agent workflow
 
+Start with the [documentation index](docs/README.md) for shared API/mobile architecture
+and runbooks. [Users and authentication](docs/architecture/users-and-auth.md) covers
+account setup, native/browser sessions, permissions, migration, and configuration.
+New accounts cannot modify shared baseball data; those routes require an explicitly
+promoted administrator. Apply the auth migration before testing signup or sign-in.
+
 Repository conventions live in [AGENTS.md](AGENTS.md). Reusable verification workflows
 live in `.agents/skills/`; read the matching `SKILL.md` when working on code changes.
 

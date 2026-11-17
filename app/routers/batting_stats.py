@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.dependencies import get_current_active_user
+from app.core.dependencies import get_current_admin
 from app.database import get_db
 from app.models.batting_stats import BattingStats
 from app.models.user import User
@@ -34,7 +34,7 @@ def get_batting_stats_by_player(player_id: UUID, db: Session = Depends(get_db)):
 def create_batting_stats(
     stats: BattingStatsCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(get_current_admin),
 ):
     # Check if stats already exist for this player
     existing = db.query(BattingStats).filter(BattingStats.player_id == stats.player_id).first()
@@ -55,7 +55,7 @@ def update_batting_stats(
     stats_id: UUID,
     stats: BattingStatsUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(get_current_admin),
 ):
     db_stats = db.query(BattingStats).filter(BattingStats.id == stats_id).first()
     if not db_stats:

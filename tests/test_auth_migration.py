@@ -1,0 +1,85 @@
+"""Run actual Alembic history in a private schema on the disposable test database."""
+
+import os
+import unittest
+import uuid
+from pathlib import Path
+
+from alembic.config import Config
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine import make_url
+
+from alembic import command
+
+
+@unittest.skipUnless(os.getenv("TEST_DATABASE_URL"), "Disposable PostgreSQL not configured")
+class AuthMigrationTests(unittest.TestCase):
+    def setUp(self):
+        url = make_url(os.environ["TEST_DATABASE_URL"])
+        if (
+            url.host not in {"localhost", "127.0.0.1"}
+            or url.port != 55439
+            or url.database != "ingestion_test"
+        ):
+            raise RuntimeError("Refusing non-disposable migration database")
+        self.engine = create_engine(url)
+        self.connection = self.engine.connect()
+        self.schema = "auth_migration_" + uuid.uuid4().hex
+        self.connection.execute(text(f'CREATE SCHEMA "{self.schema}"'))
+        self.connection.execute(text(f'SET search_path TO "{self.schema}"'))
+        self.connection.commit()
+        self.config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
+        self.config.attributes["connection"] = self.connection
+
+    def tearDown(self):
+        self.connection.rollback()
+        self.connection.execute(text("SET search_path TO public"))
+        self.connection.execute(text(f'DROP SCHEMA "{self.schema}" CASCADE'))
+        self.connection.commit()
+        self.connection.close()
+        self.engine.dispose()
+
+    def test_history_upgrade_preserves_accounts_and_downgrade(self):
+        command.upgrade(self.config, "e295bc4310fa")
+        user_id = uuid.uuid4()
+        self.connection.execute(
+            text(
+                "INSERT INTO users (id,email,username,hashed_password,is_active) VALUES (:id,'Fan@example.com','Fan','legacy-hash',true)"
+            ),
+            {"id": user_id},
+        )
+        self.connection.commit()
+        command.upgrade(self.config, "head")
+        self.connection.commit()
+        row = self.connection.execute(
+            text("SELECT id, hashed_password, is_admin, favorite_team_id FROM users")
+        ).one()
+        self.assertEqual(row.id, user_id)
+        self.assertEqual(row.hashed_password, "legacy-hash")
+        self.assertFalse(row.is_admin)
+        self.assertIsNone(row.favorite_team_id)
+        self.assertIn("auth_sessions", inspect(self.connection).get_table_names(schema=self.schema))
+        command.downgrade(self.config, "e295bc4310fa")
+        self.assertEqual(self.connection.scalar(text("SELECT count(*) FROM users")), 1)
+
+    def test_collision_preflight_does_not_merge_or_change_accounts(self):
+        command.upgrade(self.config, "e295bc4310fa")
+        for username in ("Fan", "fan"):
+            self.connection.execute(
+                text(
+                    "INSERT INTO users (id,email,username,hashed_password,is_active) VALUES (:id,:email,:username,'hash',true)"
+                ),
+                {"id": uuid.uuid4(), "email": f"{username}@example.com", "username": username},
+            )
+        self.connection.commit()
+        with self.assertRaisesRegex(RuntimeError, "Conflicting user IDs"):
+            command.upgrade(self.config, "head")
+        self.connection.rollback()
+        self.assertEqual(self.connection.scalar(text("SELECT count(*) FROM users")), 2)
+        self.assertNotIn(
+            "is_admin",
+            [
+                column["name"]
+                for column in inspect(self.connection).get_columns("users", schema=self.schema)
+            ],
+        )

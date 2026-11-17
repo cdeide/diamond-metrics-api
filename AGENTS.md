@@ -11,6 +11,9 @@
 
 ## Domain constraints
 
+- Start with `docs/README.md` for shared architecture and runbooks. Keep durable documentation centralized under API `docs/` and link new documents from that index.
+- Read and update `docs/architecture/users-and-auth.md` in the same change when modifying accounts, permissions, sessions, onboarding, or preference contracts, including mobile behavior.
+
 - Missing statistics are `None`, not zero. Baseball innings notation is not decimal arithmetic.
 - Imports own their documented transaction and advisory-lock boundaries. Provider IDs map to local UUIDs; never replace local identity with a provider ID.
 - The games API serves persisted snapshots. Keep live provider fetching in ingestion workers, with freshness and partial-failure semantics intact.
