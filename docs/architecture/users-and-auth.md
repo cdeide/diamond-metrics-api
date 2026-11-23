@@ -195,15 +195,19 @@ stateDiagram-v2
     SignedIn --> SignedOut: logout or rejected session
 ```
 
-First launch goes directly to team selection, appearance, then account creation.
+On cold launch the mobile app draws the Diamond Metrics logo over 1.35 seconds on charcoal and holds the completed mark for at least one more second while the session restores. When a saved favorite team resolves, the splash uses its secondary color on the logo. The splash allows up to 600 extra milliseconds for a pending team lookup before handing off. The animated handoff takes 700 milliseconds. The logo moves above the onboarding form or into the Home header as the destination appears. Reduce Motion uses a static logo and a crossfade. Returning from the background keeps the current screen.
+
+First-time setup proceeds through team selection, appearance, then account creation. The team carousel opens on the first team with no favorite on a fresh setup. Swiping only browses. Tapping a logo selects that team, displays its name, and applies its secondary color to the accent and Diamond Metrics logo. Continue is enabled after a team is selected. No favorite team clears the choice, restores the default accent, and advances to appearance.
 Both preference steps can be skipped; an existing-account sign-in shortcut is
-available throughout. The native operating-system launch screen is separate from
+available throughout. Account setup offers Continue as guest below Create account
+and a header chevron back to appearance. On shorter screens, the form scrolls
+inside the card below the header. The native operating-system launch screen is separate from
 this application flow. Subsequent signed-out launches show the welcome choices.
 
 AsyncStorage key `@diamond-metrics/auth-preferences-v1` stores only setup completion,
 setup stage, guest favorite-team UUID, mode, session revision, and pending-logout flag. Interrupted
 preference steps resume; credentials and password drafts are not persisted there.
-The theme provider retains its existing `@diamond-metrics/theme-mode` key/default.
+Appearance defaults to System and follows the device’s light or dark setting. The theme provider restores an explicit choice from `@diamond-metrics/theme-mode` on later launches.
 Native refresh tokens use SecureStore key `diamond-metrics-refresh-v1`. If the
 installation marker is absent, leftover native secure storage is cleared before
 setup; this avoids restoring Keychain data left behind by an iOS reinstall.
