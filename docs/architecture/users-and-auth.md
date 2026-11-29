@@ -13,9 +13,9 @@ sync with account, permission, session, onboarding, and preference changes.
 | Rate limits | [throttle service](../../app/auth/throttle.py) | PostgreSQL advisory locks and shared attempt windows |
 | Security | [security helpers](../../app/core/security.py), [dependencies](../../app/core/dependencies.py) | Password hashing, JWT claims, session/account checks, administrator enforcement |
 | Persistence | [users](../../app/models/user.py), [auth records](../../app/models/auth.py) | Local UUID identity, account preference, session history |
-| Mobile state | [session controller](../../../diamond-metrics-mobile/src/services/auth-session.js) | Startup decisions, renewal, preference precedence, logout, stale-response suppression |
-| Platform boundary | [platform adapters](../../../diamond-metrics-mobile/src/services/auth-platform.js) | Axios transport, SecureStore/AsyncStorage, cookies, browser locks/broadcasts |
-| React integration | [auth context](../../../diamond-metrics-mobile/src/auth/auth-context.js), [auth screen](../../../diamond-metrics-mobile/src/screens/auth-screen.js) | Subscribe to state, compose setup/welcome/forms; existing tabs remain the main application |
+| Mobile state | [session controller](https://github.com/cdeide/diamond-metrics-mobile/blob/main/src/services/auth-session.js) | Startup decisions, renewal, preference precedence, logout, stale-response suppression |
+| Platform boundary | [platform adapters](https://github.com/cdeide/diamond-metrics-mobile/blob/main/src/services/auth-platform.js) | Axios transport, SecureStore/AsyncStorage, cookies, browser locks/broadcasts |
+| React integration | [auth context](https://github.com/cdeide/diamond-metrics-mobile/blob/main/src/auth/auth-context.js), [auth screen](https://github.com/cdeide/diamond-metrics-mobile/blob/main/src/screens/auth-screen.js) | Subscribe to state, compose setup/welcome/forms; existing tabs remain the main application |
 
 Routes do not fetch MLB data. Favorite-team selection uses the existing persisted
 team list and local team UUIDs. Public baseball reads remain available to guests.
@@ -28,6 +28,8 @@ and their baseball detail parameters are unchanged.
 %%{init: {"theme": "base", "themeVariables": {"primaryColor": "#1f2937", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#64748b", "attributeBackgroundColorOdd": "#273449", "attributeBackgroundColorEven": "#334155"}}}%%
 erDiagram
     USERS }o--o| TEAMS : favorite_team
+    USERS ||--o{ USER_FAVORITE_PLAYERS : selects
+    PLAYERS ||--o{ USER_FAVORITE_PLAYERS : appears_in
     USERS ||--o{ AUTH_SESSIONS : owns
     AUTH_SESSIONS ||--o{ AUTH_REFRESH_TOKENS : retains
     USERS {
@@ -82,7 +84,7 @@ New passwords use Argon2id through `pwdlib`. Existing bcrypt hashes are verified
 and replaced with Argon2 after a successful login. New passwords require 15–128
 characters, allow spaces, and are never stripped or truncated by application code.
 New usernames allow 3–30 ASCII letters, digits, periods, or underscores. Signup
-accepts email, username, password, and an optional favorite-team UUID; unknown
+accepts email, username, password, an optional favorite-team UUID, and optional player picks; unknown
 fields, including administrator flags, are rejected.
 
 Access tokens are HS256 JWTs signed with `SECRET_KEY`, with `sub` (user UUID),
@@ -197,15 +199,17 @@ stateDiagram-v2
 
 On cold launch the mobile app draws the Diamond Metrics logo over 1.35 seconds on charcoal and holds the completed mark for at least one more second while the session restores. When a saved favorite team resolves, the splash uses its secondary color on the logo. The splash allows up to 600 extra milliseconds for a pending team lookup before handing off. The animated handoff takes 700 milliseconds. The logo moves above the onboarding form or into the Home header as the destination appears. Reduce Motion uses a static logo and a crossfade. Returning from the background keeps the current screen.
 
-First-time setup proceeds through team selection, appearance, then account creation. The team carousel opens on the first team with no favorite on a fresh setup. Swiping only browses. Tapping a logo selects that team, displays its name, and applies its secondary color to the accent and Diamond Metrics logo. Continue is enabled after a team is selected. No favorite team clears the choice, restores the default accent, and advances to appearance.
-Both preference steps can be skipped; an existing-account sign-in shortcut is
+During signup development, a full reload of the native development build (including Expo Go) opens team selection on every launch. The replay keeps saved guest choices available for editing. Finishing setup still opens the app for that run. Web and release builds use the startup rules above.
+
+First-time setup proceeds through team selection, favorite players, appearance, then account creation. The team carousel opens on the first team with no favorite on a fresh setup. Swiping only browses. Tapping a logo selects that team, displays its name, and applies its secondary color to the accent and Diamond Metrics logo. Continue is enabled after a team is selected. No favorite team clears the choice, restores the default accent, and advances to league-wide player suggestions.
+All three preference steps can be skipped; an existing-account sign-in shortcut is
 available throughout. Account setup offers Continue as guest below Create account
 and a header chevron back to appearance. On shorter screens, the form scrolls
 inside the card below the header. The native operating-system launch screen is separate from
 this application flow. Subsequent signed-out launches show the welcome choices.
 
 AsyncStorage key `@diamond-metrics/auth-preferences-v1` stores only setup completion,
-setup stage, guest favorite-team UUID, mode, session revision, and pending-logout flag. Interrupted
+setup stage, guest favorite-team UUID, guest player picks (local UUID, display name and selection source), mode, session revision, and pending-logout flag. Interrupted
 preference steps resume; credentials and password drafts are not persisted there.
 Appearance defaults to System and follows the device’s light or dark setting. The theme provider restores an explicit choice from `@diamond-metrics/theme-mode` on later launches.
 Native refresh tokens use SecureStore key `diamond-metrics-refresh-v1`. If the
@@ -241,6 +245,47 @@ restoring another account; guest browsing remains available. Remote credentials
 cannot be revoked until the server is reachable, so the UI says when completion
 is pending. Account sessions also expire absolutely after 30 days.
 
+### Favorite-player recommendations and storage
+
+The player picker offers up to three current roster members from the selected team,
+then up to six from other teams. With no team preference, all six suggestions are
+league-wide. The [editorial list](../../app/search/player_picker.py) ranks recognizable
+names first and fills remaining slots from the persisted roster in surname order.
+Review the list each season. Player-only name search also covers retained players
+off the current roster and supports common accented names. Search, team changes,
+back navigation, and app restarts preserve explicit selections. A failed request
+offers retry and leaves the selected players and the next step available.
+
+Signup accepts `favorite_players` entries such as
+`{"player_id":"11111111-1111-4111-8111-111111111111","source":"search"}`.
+Allowed sources are `team`, `league`, and `search`. Registration validates each
+local player UUID and commits the account and picks together. Unknown players,
+duplicate picks, and invalid sources return 422. Existing clients can omit the
+field. Profiles return `favorite_player_ids`, including an empty list for existing
+accounts. Signing in loads the account's picks independently of the guest draft.
+
+Revision `7c924bb1ad20` follows `f306cd5421ab`. The composite primary key on
+`user_favorite_players(user_id, player_id)` enforces one pick per account and player.
+Each row records its selection source and creation timestamp. A player index
+supports reverse lookups. Trades preserve the relationship. Deleting an account
+or player cascades to its favorites. Downgrading this revision drops saved player
+picks while preserving accounts and teams. Apply the migration before serving the
+new API, then release the client.
+
+### Recommendation plan
+
+1. Launch with editor-selected names and retain this fallback for small fan groups.
+2. Once enough accounts have picked players, rank team candidates by the share of
+   that team's fans who have saved each player. Use distinct accounts league-wide
+   for the league section. Evaluate search-origin favorites separately because
+   featured cards receive more exposure.
+3. Trial one breakout slot for players gaining new fans over the past two weeks
+   compared with the preceding two. Use minimum counts so a single pick cannot
+   dominate a quiet team.
+4. Once overlapping selections are common enough, evaluate post-signup suggestions
+   based on players frequently picked together. Keep cards stable during signup.
+   Seasonal player updates are separate future work.
+
 ## HTTP contract
 
 Consult `/openapi.json` or `/docs` on the running API for generated schemas.
@@ -248,7 +293,9 @@ All example credentials and IDs below are placeholders, not provisioned accounts
 
 | Route | Input | Success |
 | --- | --- | --- |
-| `POST /auth/register` | JSON `username`, `email`, `password`, optional nullable `favorite_team_id` | 200 `UserResponse` |
+| `POST /auth/register` | JSON `username`, `email`, `password`, optional nullable `favorite_team_id`, optional `favorite_players` array | 200 `UserResponse` |
+| `GET /players/recommendations` | Optional local `team_id` | 200 grouped `team` and `league` player cards |
+| `GET /players/search` | Player name fragment `q` (1–120 characters) | 200 up to 24 player cards |
 | `POST /auth/login` | Form-encoded `username` (username or email), `password` | 200 native token response |
 | `POST /auth/refresh` | JSON `refresh_token` | 200 native token response |
 | `POST /auth/logout` | JSON `refresh_token` | 204, no body |
@@ -267,7 +314,7 @@ Registration example:
 User response:
 
 ```json
-{"id":"11111111-1111-4111-8111-111111111111","username":"baseball_fan","email":"fan@example.com","is_active":true,"favorite_team_id":null}
+{"id":"11111111-1111-4111-8111-111111111111","username":"baseball_fan","email":"fan@example.com","is_active":true,"favorite_team_id":null,"favorite_player_ids":[]}
 ```
 
 Native token response (browser omits `refresh_token` entirely):
@@ -406,7 +453,7 @@ job is installed automatically by this feature.
 ## Verification and acceptance
 
 Follow [API verification](../../.agents/skills/diamond-api-verify/SKILL.md) and
-[mobile verification](../../../diamond-metrics-mobile/.agents/skills/diamond-mobile-verify/SKILL.md).
+[mobile verification](https://github.com/cdeide/diamond-metrics-mobile/blob/main/.agents/skills/diamond-mobile-verify/SKILL.md).
 API fixture/unit checks include `tests.test_auth`; full checks also run HTTP persistence
 and actual Alembic upgrade/downgrade/preflight tests. Use only the explicitly disposable
 PostgreSQL target described in the skill.
@@ -427,7 +474,7 @@ npx expo export --platform android --output-dir .expo/verify-android
 | Acceptance criterion | Automated boundary | Manual exercise |
 | --- | --- | --- |
 | Sign-in/signup welcome | Auth HTTP tests and session controller tests | Signed-out welcome, keyboard/autofill, invalid input, retry |
-| Unique first-time preferences | Draft, guest and preference-precedence tests | Fresh storage: team → appearance → account; skip/back/reopen; existing-user shortcut |
+| Unique first-time preferences | Draft, guest and preference-precedence tests | Fresh storage: team → players → appearance → account; skip/back/reopen; existing-user shortcut |
 | Modern authentication | Hash upgrade, expiry, rotation/replay, revocation, CSRF, throttling, permissions tests | Native reopen; browser reload/two tabs; transient outage; logout |
 | Account Profile | Protected preferences and stale-response tests | Username/email, set/clear team, logout, second device/account isolation |
 | Appearance remains local | Existing theme provider plus preference ownership tests | Dark/light/system and a second device with a different appearance |

@@ -12,8 +12,9 @@ from app.auth.throttle import increment_attempts, lock_windows, record_attempts
 from app.core.config import settings
 from app.core.security import create_access_token, get_password_hash, password_hash
 from app.models.auth import AuthSession, RefreshToken
+from app.models.player import Player
 from app.models.team import Team
-from app.models.user import User
+from app.models.user import User, UserFavoritePlayer
 from app.schemas.user import UserCreate
 
 DUMMY_HASH = get_password_hash("dummy verification password, never an account")
@@ -34,7 +35,21 @@ def register(db: Session, data: UserCreate, ip: str) -> User:
     windows = lock_windows(db, [("register-ip", ip, settings.auth_register_ip_limit, 3600)])
     record_attempts(db, windows)
     validate_team(db, data.favorite_team_id)
+    player_ids = {pick.player_id for pick in data.favorite_players}
+    if player_ids:
+        known_ids = db.scalars(
+            select(Player.id)
+            .where(Player.id.in_(player_ids))
+            .with_for_update(read=True, key_share=True)
+        )
+        if set(known_ids) != player_ids:
+            raise HTTPException(
+                422, "A favorite player no longer exists. Review your player picks."
+            )
     user = User(
+        favorite_players=[
+            UserFavoritePlayer(**pick.model_dump()) for pick in data.favorite_players
+        ],
         email=str(data.email).lower(),
         username=data.username,
         hashed_password=get_password_hash(data.password),

@@ -23,7 +23,15 @@ from app.core.security import create_access_token, get_password_hash, verify_pas
 from app.database import Base, get_db
 from app.main import app
 from app.manage_users import main as manage_users
-from app.models import AuthSession, AuthThrottle, RefreshToken, Team, User
+from app.models import (
+    AuthSession,
+    AuthThrottle,
+    Player,
+    RefreshToken,
+    Team,
+    User,
+    UserFavoritePlayer,
+)
 from app.schemas.user import UserCreate
 
 PASSWORD = "a long baseball passphrase"
@@ -109,6 +117,65 @@ class AuthPersistenceTests(unittest.TestCase):
 
     def me(self, token):
         return self.client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
+
+    def test_player_picker_and_signup_preferences(self):
+        with Session(self.engine) as db:
+            home = Team(name="Home", city="Test", abbreviation="FAV1", league="A", division="W")
+            away = Team(name="Away", city="Test", abbreviation="FAV2", league="N", division="E")
+            julio = Player(team=home, first_name="Julio", last_name="Rodríguez", position="CF")
+            judge = Player(team=away, first_name="Aaron", last_name="Judge", position="RF")
+            former = Player(
+                team=home,
+                first_name="Former",
+                last_name="Regular",
+                position="C",
+                is_current_roster=False,
+            )
+            db.add_all([julio, judge, former])
+            db.commit()
+            home_id, away_id, julio_id, judge_id = home.id, away.id, julio.id, judge.id
+            fixture_ids = [julio.id, judge.id, former.id]
+
+        def cleanup_players():
+            with Session(self.engine) as db:
+                db.execute(delete(Player).where(Player.id.in_(fixture_ids)))
+                db.execute(delete(Team).where(Team.id.in_([home_id, away_id])))
+                db.commit()
+
+        self.addCleanup(cleanup_players)
+        grouped = self.client.get(
+            "/players/recommendations", params={"team_id": str(home_id)}
+        ).json()
+        self.assertEqual([card["id"] for card in grouped["team"]], [str(julio_id)])
+        self.assertIn(str(judge_id), [card["id"] for card in grouped["league"]])
+        self.assertNotIn(str(julio_id), [card["id"] for card in grouped["league"]])
+        self.assertEqual(self.client.get("/players/recommendations").json()["team"], [])
+        matches = self.client.get("/players/search", params={"q": "Rodriguez"}).json()
+        self.assertIn(str(julio_id), [card["id"] for card in matches])
+        self.assertEqual(self.client.get("/players/search", params={"q": "%_"}).json(), [])
+
+        picks = [
+            {"player_id": str(julio_id), "source": "team"},
+            {"player_id": str(judge_id), "source": "search"},
+        ]
+        for invalid in (
+            [*picks, picks[0]],
+            [*picks, {"player_id": str(uuid.uuid4()), "source": "league"}],
+        ):
+            self.assertEqual(self.register(favorite_players=invalid).status_code, 422)
+        response = self.register(favorite_players=picks)
+        self.assertEqual(response.status_code, 200)
+        self.assertCountEqual(
+            response.json()["favorite_player_ids"], [str(julio_id), str(judge_id)]
+        )
+        with Session(self.engine) as db:
+            db.get(Player, julio_id).team_id = away_id
+            db.commit()
+            saved = db.get(UserFavoritePlayer, (uuid.UUID(response.json()["id"]), julio_id))
+            self.assertEqual(saved.source, "team")
+            self.assertIsNotNone(saved.created_at)
+        profile = self.me(self.login().json()["access_token"]).json()
+        self.assertCountEqual(profile["favorite_player_ids"], [str(julio_id), str(judge_id)])
 
     def test_registration_and_both_identifiers(self):
         self.assertEqual(self.register().status_code, 200)

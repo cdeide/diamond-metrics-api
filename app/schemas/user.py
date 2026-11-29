@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
@@ -9,11 +10,26 @@ class UserBase(BaseModel):
     username: str
 
 
+class FavoritePlayerPick(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    player_id: UUID
+    source: Literal["team", "league", "search"]
+
+
 class UserCreate(UserBase):
     model_config = ConfigDict(extra="forbid")
     username: str = Field(min_length=3, max_length=30, pattern=r"^[a-zA-Z0-9_.]+$")
     password: str = Field(min_length=15, max_length=128)
     favorite_team_id: UUID | None = None
+
+    favorite_players: list[FavoritePlayerPick] = Field(default_factory=list)
+
+    @field_validator("favorite_players")
+    @classmethod
+    def unique_picks(cls, picks):
+        if len({pick.player_id for pick in picks}) != len(picks):
+            raise ValueError("Each favorite player must appear once")
+        return picks
 
     @field_validator("username", "email", mode="before")
     @classmethod
@@ -24,6 +40,7 @@ class UserCreate(UserBase):
 class UserResponse(UserBase):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
+    favorite_player_ids: list[UUID]
     is_active: bool
     favorite_team_id: UUID | None = None
 
