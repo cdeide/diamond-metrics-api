@@ -4,7 +4,7 @@ from app.models.pitching_stats import PitchingStats
 from app.models.player import Player
 from app.models.provider_identity import PlayerIdentity, TeamIdentity
 from app.models.team import Team
-from app.models.user import User
+from app.models.user import User, UserFavoritePlayer
 
 __all__ = [
     "AuthSession",
@@ -13,6 +13,7 @@ __all__ = [
     "Team",
     "Player",
     "User",
+    "UserFavoritePlayer",
     "BattingStats",
     "PitchingStats",
     "TeamIdentity",

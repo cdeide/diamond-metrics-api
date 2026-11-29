@@ -1,13 +1,14 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_current_admin
 from app.database import get_db
 from app.models.player import Player
 from app.models.user import User
-from app.schemas.player import PlayerCreate, PlayerResponse
+from app.schemas.player import PlayerCard, PlayerCreate, PlayerRecommendations, PlayerResponse
+from app.search import player_picker
 
 router = APIRouter(prefix="/players", tags=["players"])
 
@@ -15,6 +16,16 @@ router = APIRouter(prefix="/players", tags=["players"])
 @router.get("/", response_model=list[PlayerResponse])
 def get_players(db: Session = Depends(get_db)):
     return db.query(Player).all()
+
+
+@router.get("/recommendations", response_model=PlayerRecommendations)
+def recommendations(team_id: UUID | None = None, db: Session = Depends(get_db)):
+    return player_picker.recommendations(db, team_id)
+
+
+@router.get("/search", response_model=list[PlayerCard])
+def search_players(q: str = Query(min_length=1, max_length=120), db: Session = Depends(get_db)):
+    return player_picker.search_players(db, q)
 
 
 @router.get("/{player_id}", response_model=PlayerResponse)

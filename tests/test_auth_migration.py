@@ -59,7 +59,13 @@ class AuthMigrationTests(unittest.TestCase):
         self.assertFalse(row.is_admin)
         self.assertIsNone(row.favorite_team_id)
         self.assertIn("auth_sessions", inspect(self.connection).get_table_names(schema=self.schema))
+        self.assertEqual(
+            self.connection.scalar(text("SELECT count(*) FROM user_favorite_players")), 0
+        )
         command.downgrade(self.config, "e295bc4310fa")
+        self.assertNotIn(
+            "user_favorite_players", inspect(self.connection).get_table_names(schema=self.schema)
+        )
         self.assertEqual(self.connection.scalar(text("SELECT count(*) FROM users")), 1)
 
     def test_collision_preflight_does_not_merge_or_change_accounts(self):

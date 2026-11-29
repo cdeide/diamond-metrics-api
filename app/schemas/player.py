@@ -30,3 +30,16 @@ class PlayerResponse(PlayerBase):
 
     class Config:
         from_attributes = True
+
+
+class PlayerCard(BaseModel):
+    id: UUID
+    name: str
+    position: str
+    team: str
+    photo_url: str | None
+
+
+class PlayerRecommendations(BaseModel):
+    team: list[PlayerCard]
+    league: list[PlayerCard]
