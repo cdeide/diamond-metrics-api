@@ -44,4 +44,16 @@ class PitchingStats(Base):
     k_bb_ratio = Column(Float, nullable=True)  # Strikeout to Walk ratio
     babip = Column(Float, nullable=True)  # Batting Average on Balls In Play
 
+    xfip = Column(Float, nullable=True)
+    fip_minus = Column(Float, nullable=True)
+    ra9_war = Column(Float, nullable=True)
+    rar = Column(Float, nullable=True)
+    shutdowns = Column(Integer, nullable=True)
+    meltdowns = Column(Integer, nullable=True)
+    pli = Column(Float, nullable=True)
+    inli = Column(Float, nullable=True)
+    gmli = Column(Float, nullable=True)
+    exli = Column(Float, nullable=True)
+    era_minus = Column(Float, nullable=True)
+
     player = relationship("Player", back_populates="pitching_stats")

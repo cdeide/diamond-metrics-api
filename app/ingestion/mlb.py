@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from app.ingestion.contracts import Dataset, PlayerRecord, TeamRecord
+from app.ingestion.contracts import Dataset, FieldingSplit, PlayerRecord, TeamRecord
 from app.schemas.batting_stats import BattingStatsBase
 from app.schemas.pitching_stats import PitchingStatsBase
 
@@ -55,6 +55,41 @@ PITCHING = {
 }
 
 
+BATTING_SABERMETRICS = {
+    "woba": "woba",
+    "wraa": "wRaa",
+    "wrc": "wRc",
+    "wrc_plus_unrounded": "wRcPlus",
+    "rar": "rar",
+    "war": "war",
+    "batting_runs": "batting",
+    "fielding_runs": "fielding",
+    "baserunning_runs": "baseRunning",
+    "positional_adjustment": "positional",
+    "league_adjustment": "wLeague",
+    "replacement_runs": "replacement",
+    "speed_score": "spd",
+    "ubr": "ubr",
+    "wgdp": "wGdp",
+    "wsb": "wSb",
+}
+PITCHING_SABERMETRICS = {
+    "fip": "fip",
+    "xfip": "xfip",
+    "fip_minus": "fipMinus",
+    "ra9_war": "ra9War",
+    "rar": "rar",
+    "war": "war",
+    "shutdowns": "sd",
+    "meltdowns": "md",
+    "pli": "pli",
+    "inli": "inli",
+    "gmli": "gmli",
+    "exli": "exli",
+    "era_minus": "eraMinus",
+}
+
+
 def number(value):
     if value is None or str(value).strip() in {"", "-", "--", ".---", "-.--", "*.**"}:
         return None
@@ -69,10 +104,14 @@ def innings_to_outs(value):
     return int(match[1]) * 3 + int(match[2] or 0)
 
 
-def normalize_stats(raw, group):
+def normalize_stats(raw, group, advanced):
     mapping = BATTING if group == "hitting" else PITCHING
     values = {key: number(raw.get(external)) for key, external in mapping.items()}
+    metrics = BATTING_SABERMETRICS if group == "hitting" else PITCHING_SABERMETRICS
+    values.update({key: number(advanced.get(external)) for key, external in metrics.items()})
     if group == "hitting":
+        if values["wrc_plus_unrounded"] is not None:
+            values["wrc_plus"] = round(values["wrc_plus_unrounded"])
         if values["slugging_percentage"] is not None and values["batting_average"] is not None:
             values["iso"] = round(values["slugging_percentage"] - values["batting_average"], 3)
         return BattingStatsBase(**values)
@@ -84,28 +123,57 @@ def normalize_stats(raw, group):
     return PitchingStatsBase(**values)
 
 
-def season_stats(person, group, season):
+def season_splits(person, group, season):
     # A missing hydration key is an incomplete response, not proof of zero stats.
     if "stats" not in person:
         raise ValueError(f"Missing stats hydration for player {person['id']}")
-    splits = []
+    splits = {"season": [], "sabermetrics": []}
     for block in person["stats"]:
         if block["group"]["displayName"] != group:
             continue
-        if block["type"]["displayName"] != "season":
+        kind = block["type"]["displayName"]
+        if kind not in splits:
             raise ValueError("Unexpected statistical scope")
         for split in block["splits"]:
             if str(split["season"]) != str(season) or split.get("gameType", "R") != "R":
                 raise ValueError("Unexpected season or game type in statistics")
-            splits.append(split)
+            splits[kind].append(split)
+    return splits
+
+
+def whole_season_stat(splits, player_id, group):
     if not splits:
         return None
     if len(splits) > 1:
         totals = [s for s in splits if not s.get("team")]
         if len(totals) != 1:
-            raise ValueError(f"Ambiguous season totals for {person['id']} ({group})")
+            raise ValueError(f"Ambiguous season totals for {player_id} ({group})")
         splits = totals
-    return normalize_stats(splits[0]["stat"], group)
+    return splits[0]["stat"]
+
+
+def season_stats(person, group, season):
+    blocks = season_splits(person, group, season)
+    standard = whole_season_stat(blocks["season"], person["id"], group)
+    advanced = whole_season_stat(blocks["sabermetrics"], person["id"], group)
+    if standard is None and advanced is None:
+        return None
+    return normalize_stats(standard or {}, group, advanced or {})
+
+
+def fielding_splits(person, season):
+    records = []
+    for split in season_splits(person, "fielding", season)["sabermetrics"]:
+        stat = split["stat"]
+        team = split.get("team")
+        records.append(
+            FieldingSplit(
+                position=stat["position"]["abbreviation"],
+                team_external_id=str(team["id"]) if team else None,
+                uzr=number(stat.get("uzr")),
+            )
+        )
+    return records
 
 
 class MLBClient:
@@ -159,7 +227,7 @@ class MLBClient:
             payload = self.get(
                 "people",
                 personIds=",".join(batch),
-                hydrate=f"stats(group=[hitting,pitching],type=[season],season={season},gameType=R,sportIds=[1])",
+                hydrate=f"stats(group=[hitting,pitching,fielding],type=[season,sabermetrics],season={season},gameType=R,sportIds=[1])",
             )
             people = payload["people"]
             if len(people) != len(batch) or {str(p["id"]) for p in people} != set(batch):
@@ -170,8 +238,8 @@ class MLBClient:
                     # endpoint, where an explicit [] means no matching season data.
                     stats_payload = self.get(
                         f"people/{person['id']}/stats",
-                        stats="season",
-                        group="hitting,pitching",
+                        stats="season,sabermetrics",
+                        group="hitting,pitching,fielding",
                         season=season,
                         gameType="R",
                         sportIds=1,
@@ -245,6 +313,7 @@ class MLBProvider:
                     photo_url=f"https://img.mlbstatic.com/mlb-photos/image/upload/w_640,f_png/v1/people/{person_id}/headshot/silo/current",
                     batting=season_stats(person, "hitting", season),
                     pitching=season_stats(person, "pitching", season),
+                    fielding=fielding_splits(person, season),
                 )
             )
         return Dataset(

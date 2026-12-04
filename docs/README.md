@@ -19,6 +19,8 @@ HTTP schemas; these documents explain ownership, lifecycle, and operational inte
 
 ## Planning documents
 
+- [Advanced player statistics sources](advanced-player-stat-sources.md) compares
+  free and paid feeds, verifies sample values, and proposes an ingestion path.
 - [MLB integration plan](mlb-data-integration-plan.md): planning context. Consult the
   implemented runbooks and source code for current behavior.
 

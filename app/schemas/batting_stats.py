@@ -5,6 +5,20 @@ from pydantic import BaseModel, Field
 
 
 class BattingStatsBase(BaseModel):
+    wraa: float | None = None
+    wrc: float | None = None
+    wrc_plus_unrounded: float | None = None
+    rar: float | None = None
+    batting_runs: float | None = None
+    fielding_runs: float | None = None
+    baserunning_runs: float | None = None
+    positional_adjustment: float | None = None
+    league_adjustment: float | None = None
+    replacement_runs: float | None = None
+    speed_score: float | None = None
+    ubr: float | None = None
+    wgdp: float | None = None
+    wsb: float | None = None
     games_played: int | None = None
     at_bats: int | None = None
     runs: int | None = None
