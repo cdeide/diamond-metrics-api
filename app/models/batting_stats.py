@@ -45,4 +45,19 @@ class BattingStats(Base):
     iso = Column(Float, nullable=True)  # Isolated Power
     woba = Column(Float, nullable=True)  # Weighted On-Base Average
 
+    wraa = Column(Float, nullable=True)
+    wrc = Column(Float, nullable=True)
+    wrc_plus_unrounded = Column(Float, nullable=True)
+    rar = Column(Float, nullable=True)
+    batting_runs = Column(Float, nullable=True)
+    fielding_runs = Column(Float, nullable=True)
+    baserunning_runs = Column(Float, nullable=True)
+    positional_adjustment = Column(Float, nullable=True)
+    league_adjustment = Column(Float, nullable=True)
+    replacement_runs = Column(Float, nullable=True)
+    speed_score = Column(Float, nullable=True)
+    ubr = Column(Float, nullable=True)
+    wgdp = Column(Float, nullable=True)
+    wsb = Column(Float, nullable=True)
+
     player = relationship("Player", back_populates="batting_stats")

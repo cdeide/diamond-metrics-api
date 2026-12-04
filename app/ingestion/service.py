@@ -9,7 +9,15 @@ from sqlalchemy.orm import Session
 
 from app.ingestion.contracts import Dataset
 from app.ingestion.reconciliation import PLAYER_IDS, normalized, seed_candidate
-from app.models import BattingStats, PitchingStats, Player, PlayerIdentity, Team, TeamIdentity
+from app.models import (
+    BattingStats,
+    FieldingStats,
+    PitchingStats,
+    Player,
+    PlayerIdentity,
+    Team,
+    TeamIdentity,
+)
 
 LOCK_ID = 724861039
 
@@ -127,7 +135,14 @@ def _apply_players(db, dataset, report, crosswalk, teams, now):
             db, Player, PlayerIdentity, "player_id", dataset.provider, data, crosswalk
         )
         values = data.model_dump(
-            exclude={"external_id", "team_external_id", "photo_url", "batting", "pitching"}
+            exclude={
+                "external_id",
+                "team_external_id",
+                "photo_url",
+                "batting",
+                "pitching",
+                "fielding",
+            }
         )
         values.update(
             team_id=teams[data.team_external_id],
@@ -168,7 +183,35 @@ def _apply_players(db, dataset, report, crosswalk, teams, now):
             stats.imported_at = now
             report.record(kind, "created" if new_stats else "updated" if changed else "unchanged")
 
+        _apply_fielding_splits(db, player.id, data.fielding, teams, report, now)
+
     return current_ids
+
+
+def _apply_fielding_splits(db, player_id, splits, teams, report, now):
+    existing = {
+        (row.position, row.team_id): row
+        for row in db.query(FieldingStats).filter_by(player_id=player_id)
+    }
+    seen = set()
+    for split in splits:
+        team_id = teams[split.team_external_id] if split.team_external_id is not None else None
+        key = (split.position, team_id)
+        if key in seen:
+            raise ValueError(f"Duplicate fielding split for player {player_id} at {split.position}")
+        seen.add(key)
+        row = existing.pop(key, None)
+        created = row is None
+        if created:
+            row = FieldingStats(player_id=player_id, position=split.position, team_id=team_id)
+            db.add(row)
+        changed = update(
+            row, {"uzr": split.uzr, "season": report.season, "source": report.provider}
+        )
+        row.imported_at = now
+        report.record("fielding", "created" if created else "updated" if changed else "unchanged")
+    for stale in existing.values():
+        db.delete(stale)
 
 
 def _mark_roster_departures(db, dataset, report, current_ids, now):

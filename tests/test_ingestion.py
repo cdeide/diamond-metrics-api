@@ -21,12 +21,14 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.database import Base
 from app.ingestion.contracts import Dataset, PlayerRecord, TeamRecord
-from app.ingestion.mlb import MLBClient, MLBProvider, innings_to_outs, season_stats
+from app.ingestion.mlb import MLBClient, MLBProvider, fielding_splits, innings_to_outs, season_stats
 from app.ingestion.service import LOCK_ID, run_import
 from app.models import BattingStats, PitchingStats, Player, PlayerIdentity, Team, TeamIdentity
 from app.routers.batting_stats import get_all_batting_stats, get_batting_stats_by_player
+from app.routers.fielding_stats import get_fielding_stats_by_player
 from app.routers.pitching_stats import get_pitching_stats_by_player
 from app.routers.teams import get_team_roster
+from app.schemas import BattingStatsResponse, FieldingStatsResponse, PitchingStatsResponse
 from app.schemas.team import RosterPlayerResponse
 from app.search.base import MetricTarget, StatFilter
 from app.search.postgres import PostgresSearchBackend
@@ -34,8 +36,9 @@ from app.search.postgres import PostgresSearchBackend
 FIXTURE = json.loads((Path(__file__).parent / "fixtures/mlb_people.json").read_text())
 
 
-def dataset(provider="mlb"):
-    person = FIXTURE["people"][0]
+def dataset(provider="mlb", person=None):
+    if person is None:
+        person = FIXTURE["people"][0]
     return Dataset(
         provider=provider,
         season=2026,
@@ -66,6 +69,7 @@ def dataset(provider="mlb"):
                 position="RF",
                 batting=season_stats(person, "hitting", 2026),
                 pitching=season_stats(person, "pitching", 2026),
+                fielding=fielding_splits(person, 2026),
             )
         ],
         roster_team_ids={"147", "119"},
@@ -80,7 +84,80 @@ class FixtureProvider:
         return self.data
 
 
+def advanced_person():
+    person = copy.deepcopy(FIXTURE["people"][0])
+    hitting = {
+        "woba": 0.375,
+        "wRaa": 8.3,
+        "wRc": 40.2,
+        "wRcPlus": 128.7,
+        "rar": 21.2,
+        "war": 2.5,
+        "batting": 9.7,
+        "fielding": -2.1,
+        "baseRunning": 0,
+        "positional": 2.2,
+        "wLeague": 0.3,
+        "replacement": 10.1,
+        "spd": 4.1,
+        "ubr": -0.7,
+        "wGdp": 0.4,
+        "wSb": 0.3,
+    }
+    pitching = {
+        "fip": 2.71,
+        "xfip": 3.21,
+        "fipMinus": 75.2,
+        "ra9War": 4.2,
+        "rar": 18.2,
+        "war": 1.8,
+        "sd": 0,
+        "md": 2,
+        "pli": 1.2,
+        "inli": 1.1,
+        "gmli": 1.5,
+        "exli": 1.6,
+        "eraMinus": 81.3,
+    }
+    for group, splits in {
+        "hitting": [{"stat": {"war": 1}, "team": {"id": 119}}, {"stat": hitting}],
+        "pitching": [{"stat": pitching}],
+        "fielding": [
+            {"stat": {"position": {"abbreviation": "CF"}, "uzr": 0}},
+            {"stat": {"position": {"abbreviation": "CF"}, "uzr": -1}, "team": {"id": 119}},
+            {"stat": {"position": {"abbreviation": "CF"}, "uzr": 1}, "team": {"id": 147}},
+            {"stat": {"position": {"abbreviation": "RF"}, "uzr": "--"}, "team": {"id": 147}},
+        ],
+    }.items():
+        person["stats"].append(
+            {
+                "type": {"displayName": "sabermetrics"},
+                "group": {"displayName": group},
+                "splits": [dict(split, season="2026", gameType="R") for split in splits],
+            }
+        )
+    return person
+
+
 class NormalizationTests(unittest.TestCase):
+    def test_sabermetrics_select_scope_separately_from_basic_totals(self):
+        person = advanced_person()
+        result = dataset(person=person).players[0]
+        self.assertEqual((result.batting.home_runs, result.batting.war), (3, 2.5))
+        self.assertEqual((result.batting.wrc_plus, result.batting.wrc_plus_unrounded), (129, 128.7))
+        self.assertEqual((result.pitching.war, result.pitching.ra9_war), (1.8, 4.2))
+        self.assertIsNone(result.pitching.era_plus)
+        self.assertEqual([s.uzr for s in result.fielding], [0, -1, 1, None])
+        person["stats"] = person["stats"][2:]
+        self.assertIsNone(season_stats(person, "hitting", 2026).home_runs)
+        self.assertEqual(season_stats(person, "hitting", 2026).war, 2.5)
+        person["stats"][0]["splits"][1]["team"] = {"id": 147}
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            season_stats(person, "hitting", 2026)
+        person["stats"][-1]["splits"][0]["gameType"] = "P"
+        with self.assertRaisesRegex(ValueError, "game type"):
+            fielding_splits(person, 2026)
+
     def test_retries_are_bounded_and_permanent_errors_fail_immediately(self):
         unavailable = HTTPError("https://example.test", 503, "Unavailable", {}, None)
         with (
@@ -143,7 +220,8 @@ class NormalizationTests(unittest.TestCase):
         self.assertEqual(len(client.people([str(i) for i in range(101)], 2026)), 101)
         self.assertEqual([len(c["personIds"].split(",")) for c in calls], [50, 50, 1])
         self.assertIn("gameType=R", calls[0]["hydrate"])
-        self.assertIn("type=[season]", calls[0]["hydrate"])
+        self.assertIn("type=[season,sabermetrics]", calls[0]["hydrate"])
+        self.assertIn("group=[hitting,pitching,fielding]", calls[0]["hydrate"])
         self.assertNotIn("type=[stats]", calls[0]["hydrate"])
         client.get = lambda *a, **kw: {"people": []}
         with self.assertRaises(ValueError):
@@ -166,8 +244,8 @@ class NormalizationTests(unittest.TestCase):
                     self.assertIsNone(season_stats(person, "pitching", 2026))
                     get.assert_called_with(
                         "people/675961/stats",
-                        stats="season",
-                        group="hitting,pitching",
+                        stats="season,sabermetrics",
+                        group="hitting,pitching,fielding",
                         season=2026,
                         gameType="R",
                         sportIds=1,
@@ -424,6 +502,93 @@ class PersistenceTests(unittest.TestCase):
             self.assertFalse(player.is_current_roster)
             self.assertEqual(get_team_roster(player.team_id, db), [])
             self.assertIsNotNone(player.team_id)
+
+    def test_advanced_snapshots_round_trip_and_replace_missing_fielding_splits(self):
+        sample = dataset(person=advanced_person())
+        self.run_fixture(sample)
+        with Session(self.engine) as db:
+            player = db.query(Player).one()
+            player_id = player.id
+            batting = BattingStatsResponse.model_validate(
+                get_batting_stats_by_player(player_id, db)
+            )
+            pitching = PitchingStatsResponse.model_validate(
+                get_pitching_stats_by_player(player_id, db)
+            )
+            self.assertEqual(
+                [
+                    batting.woba,
+                    batting.wraa,
+                    batting.wrc,
+                    batting.wrc_plus_unrounded,
+                    batting.rar,
+                    batting.war,
+                    batting.batting_runs,
+                    batting.fielding_runs,
+                    batting.baserunning_runs,
+                    batting.positional_adjustment,
+                    batting.league_adjustment,
+                    batting.replacement_runs,
+                    batting.speed_score,
+                    batting.ubr,
+                    batting.wgdp,
+                    batting.wsb,
+                ],
+                [
+                    0.375,
+                    8.3,
+                    40.2,
+                    128.7,
+                    21.2,
+                    2.5,
+                    9.7,
+                    -2.1,
+                    0,
+                    2.2,
+                    0.3,
+                    10.1,
+                    4.1,
+                    -0.7,
+                    0.4,
+                    0.3,
+                ],
+            )
+            self.assertEqual(
+                [
+                    pitching.fip,
+                    pitching.xfip,
+                    pitching.fip_minus,
+                    pitching.ra9_war,
+                    pitching.rar,
+                    pitching.war,
+                    pitching.shutdowns,
+                    pitching.meltdowns,
+                    pitching.pli,
+                    pitching.inli,
+                    pitching.gmli,
+                    pitching.exli,
+                    pitching.era_minus,
+                ],
+                [2.71, 3.21, 75.2, 4.2, 18.2, 1.8, 0, 2, 1.2, 1.1, 1.5, 1.6, 81.3],
+            )
+            splits = [
+                FieldingStatsResponse.model_validate(row)
+                for row in get_fielding_stats_by_player(player_id, db)
+            ]
+            self.assertEqual(len(splits), 4)
+            self.assertEqual(
+                (splits[0].position, splits[0].team_id, splits[0].uzr), ("CF", None, 0)
+            )
+            self.assertEqual(
+                {s.team_id for s in splits if s.team_id}, {t.id for t in db.query(Team)}
+            )
+            with patch.object(settings, "active_season", 2027):
+                self.assertEqual(get_fielding_stats_by_player(player_id, db), [])
+        self.assertEqual(self.run_fixture(sample).counts["fielding"]["unchanged"], 4)
+        self.run_fixture()
+        with Session(self.engine) as db:
+            self.assertEqual(get_fielding_stats_by_player(player_id, db), [])
+            self.assertIsNone(get_batting_stats_by_player(player_id, db).wrc_plus_unrounded)
 
     def test_missing_stats_clear_old_values_and_identity_conflicts_fail(self):
         self.run_fixture()

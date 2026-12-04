@@ -1,4 +1,5 @@
 from app.schemas.batting_stats import BattingStatsCreate, BattingStatsResponse, BattingStatsUpdate
+from app.schemas.fielding_stats import FieldingStatsResponse
 from app.schemas.pitching_stats import (
     PitchingStatsCreate,
     PitchingStatsResponse,
@@ -31,6 +32,7 @@ __all__ = [
     "BattingStatsCreate",
     "BattingStatsUpdate",
     "BattingStatsResponse",
+    "FieldingStatsResponse",
     "PitchingStatsCreate",
     "PitchingStatsUpdate",
     "PitchingStatsResponse",

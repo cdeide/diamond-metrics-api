@@ -57,8 +57,9 @@ and older identities. Use the import command for subsequent refreshes.
   provider mappings have their own independent UUIDs.
 - Missing teams, empty rosters, duplicate memberships, incomplete biography
   batches, and ambiguous traded-player totals fail closed. Retry if a trade changes
-  membership mid-fetch. Stats hydration requests `type=[season]`. If MLB omits
-  hydration, the adapter confirms through the player's dedicated `stats=season`
+  membership mid-fetch. Stats hydration requests `type=[season,sabermetrics]` for
+  hitting, pitching, and fielding. If MLB omits hydration, the adapter confirms
+  the same scopes through the player's dedicated stats
   endpoint. An explicit empty list means unavailable stats; an absent or malformed
   fallback response still fails the import.
 - People requests are batched in groups of 50. Teams/rosters use full-list endpoints;
@@ -66,8 +67,19 @@ and older identities. Use the import command for subsequent refreshes.
   MLB's hydration response matches the expected shape.
 - Provider-owned names, biographies, team assignments and stats refresh on import.
   Missing stats replace old values with null; actual zero values are retained.
-  WAR, OPS+, wRC+, wOBA, ERA+ and FIP are unavailable from this adapter. ISO is derived
-  from SLG minus AVG; missing K/9 and BB/9 can be derived using outs.
+  The batting and pitching endpoints include the available MLB sabermetrics
+  alongside standard totals. Each stat type selects its own whole-season split.
+  Batting and pitching WAR remain separate. The existing integer `wrc_plus`
+  rounds the upstream value; `wrc_plus_unrounded` preserves its precision.
+  OPS+ and ERA+ remain unavailable from MLB. Pitching `era_minus` uses the ERA−
+  scale. ISO is derived from SLG minus AVG; missing K/9 and BB/9 use outs.
+- After upgrading through revision `4b74e5ad91f8`, refresh the snapshot to
+  populate the advanced fields. `GET /fielding-stats/player/{player_id}` returns
+  active-season UZR splits by position. A team-specific split carries its local
+  team UUID. A null team ID identifies a provider row covering all teams at that
+  position. A total may coexist with individual stints, so adding every row
+  double counts. An empty list means there are no stored splits for the requested
+  player and active season. Imports remove superseded splits for refreshed players.
 - Departed members retain their UUID and last-known team, with
   `is_current_roster=false`. Roster responses exclude them. Unmapped manual players
   remain untouched. Departed players keep their last snapshot and timestamp.

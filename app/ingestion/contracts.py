@@ -23,6 +23,12 @@ class TeamRecord(Record):
     logo_url: str | None = None
 
 
+class FieldingSplit(Record):
+    position: str = Field(min_length=1)
+    team_external_id: str | None = None
+    uzr: float | None = None
+
+
 class PlayerRecord(Record):
     external_id: str = Field(min_length=1)
     team_external_id: str
@@ -38,6 +44,7 @@ class PlayerRecord(Record):
     photo_url: str | None = None
     batting: BattingStatsBase | None = None
     pitching: PitchingStatsBase | None = None
+    fielding: list[FieldingSplit] = Field(default_factory=list)
 
 
 class Dataset(Record):

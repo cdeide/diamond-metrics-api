@@ -2,7 +2,16 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
-from app.routers import auth, batting_stats, games, pitching_stats, players, search, teams
+from app.routers import (
+    auth,
+    batting_stats,
+    fielding_stats,
+    games,
+    pitching_stats,
+    players,
+    search,
+    teams,
+)
 
 app = FastAPI(
     title="Diamond Metrics API",
@@ -31,6 +40,7 @@ app.include_router(teams.router)
 app.include_router(players.router)
 app.include_router(batting_stats.router)
 app.include_router(pitching_stats.router)
+app.include_router(fielding_stats.router)
 app.include_router(search.router)
 app.include_router(games.router)
 

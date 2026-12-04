@@ -5,6 +5,17 @@ from pydantic import BaseModel, Field
 
 
 class PitchingStatsBase(BaseModel):
+    xfip: float | None = None
+    fip_minus: float | None = None
+    ra9_war: float | None = None
+    rar: float | None = None
+    shutdowns: int | None = None
+    meltdowns: int | None = None
+    pli: float | None = None
+    inli: float | None = None
+    gmli: float | None = None
+    exli: float | None = None
+    era_minus: float | None = None
     games_played: int | None = None
     games_started: int | None = None
     wins: int | None = None
