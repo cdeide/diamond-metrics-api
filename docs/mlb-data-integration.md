@@ -71,7 +71,7 @@ and older identities. Use the import command for subsequent refreshes.
   alongside standard totals. Each stat type selects its own whole-season split.
   Batting and pitching WAR remain separate. The existing integer `wrc_plus`
   rounds the upstream value; `wrc_plus_unrounded` preserves its precision.
-  OPS+ and ERA+ remain unavailable from MLB. Pitching `era_minus` uses the ERA−
+  OPS+ and ERA+ are owned by the optional [Baseball-Reference import](baseball-reference-import.md), disabled by default. Pitching `era_minus` uses the ERA−
   scale. ISO is derived from SLG minus AVG; missing K/9 and BB/9 use outs.
 - After upgrading through revision `4b74e5ad91f8`, refresh the snapshot to
   populate the advanced fields. `GET /fielding-stats/player/{player_id}` returns

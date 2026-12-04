@@ -4,6 +4,7 @@ from app.models.game import Game, GameSlateSync
 from app.models.pitching_stats import PitchingStats
 from app.models.player import Player
 from app.models.provider_identity import PlayerIdentity, TeamIdentity
+from app.models.reference_stats import ReferenceRelease
 from app.models.team import Team
 from app.models.user import User, UserFavoritePlayer
 
@@ -18,6 +19,7 @@ __all__ = [
     "BattingStats",
     "FieldingStats",
     "PitchingStats",
+    "ReferenceRelease",
     "TeamIdentity",
     "PlayerIdentity",
     "Game",

@@ -29,7 +29,20 @@ class FieldingSplit(Record):
     uzr: float | None = None
 
 
+class PlayingTime(Record):
+    games: int = Field(ge=0)
+    opportunities: int = Field(ge=0)
+
+
+class SeasonScope(Record):
+    total: PlayingTime
+    teams: dict[str, PlayingTime]
+    actuals: dict[str, int]
+
+
 class PlayerRecord(Record):
+    batting_scope: SeasonScope | None = None
+    pitching_scope: SeasonScope | None = None
     external_id: str = Field(min_length=1)
     team_external_id: str
     first_name: str = Field(min_length=1)

@@ -5,9 +5,10 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
 from app.database import Base
+from app.models.reference_stats import ReferenceStatMixin, visible_index
 
 
-class BattingStats(Base):
+class BattingStats(ReferenceStatMixin, Base):
     __tablename__ = "batting_stats"
     __table_args__ = (UniqueConstraint("player_id", name="uq_batting_stats_player_id"),)
     season = Column(Integer, nullable=True)
@@ -38,7 +39,8 @@ class BattingStats(Base):
     ops = Column(Float, nullable=True)  # On-base Plus Slugging
 
     # Advanced metrics
-    ops_plus = Column(Integer, nullable=True)  # OPS+ (league adjusted, 100 = average)
+    _ops_plus = Column("ops_plus", Integer, nullable=True)
+    ops_plus = visible_index("_ops_plus")  # OPS+ (league adjusted, 100 = average)
     wrc_plus = Column(Integer, nullable=True)  # Weighted Runs Created Plus
     war = Column(Float, nullable=True)  # Wins Above Replacement
     babip = Column(Float, nullable=True)  # Batting Average on Balls In Play

@@ -3,6 +3,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.schemas.reference_stats import AdjustedStatSource
+
 
 class PitchingStatsBase(BaseModel):
     xfip: float | None = None
@@ -49,6 +51,7 @@ class PitchingStatsUpdate(PitchingStatsBase):
 
 
 class PitchingStatsResponse(PitchingStatsBase):
+    adjusted_stat_source: AdjustedStatSource | None = None
     id: UUID
     player_id: UUID
     season: int | None = None

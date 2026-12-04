@@ -9,11 +9,13 @@ import os
 import unittest
 from dataclasses import asdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.error import HTTPError
 from uuid import UUID
 
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
@@ -21,17 +23,39 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.database import Base
 from app.ingestion.contracts import Dataset, PlayerRecord, TeamRecord
-from app.ingestion.mlb import MLBClient, MLBProvider, fielding_splits, innings_to_outs, season_stats
+from app.ingestion.mlb import (
+    MLBClient,
+    MLBProvider,
+    fielding_splits,
+    innings_to_outs,
+    reconciliation_scope,
+    season_stats,
+)
+from app.ingestion.reference_service import run_reference_import
 from app.ingestion.service import LOCK_ID, run_import
-from app.models import BattingStats, PitchingStats, Player, PlayerIdentity, Team, TeamIdentity
-from app.routers.batting_stats import get_all_batting_stats, get_batting_stats_by_player
+from app.models import (
+    BattingStats,
+    PitchingStats,
+    Player,
+    PlayerIdentity,
+    ReferenceRelease,
+    Team,
+    TeamIdentity,
+)
+from app.routers.batting_stats import (
+    get_all_batting_stats,
+    get_batting_stats_by_player,
+    update_batting_stats,
+)
 from app.routers.fielding_stats import get_fielding_stats_by_player
 from app.routers.pitching_stats import get_pitching_stats_by_player
 from app.routers.teams import get_team_roster
 from app.schemas import BattingStatsResponse, FieldingStatsResponse, PitchingStatsResponse
+from app.schemas.batting_stats import BattingStatsUpdate
 from app.schemas.team import RosterPlayerResponse
 from app.search.base import MetricTarget, StatFilter
 from app.search.postgres import PostgresSearchBackend
+from tests.test_reference_stats import archive
 
 FIXTURE = json.loads((Path(__file__).parent / "fixtures/mlb_people.json").read_text())
 
@@ -637,6 +661,181 @@ class PersistenceTests(unittest.TestCase):
             self.assertEqual(db.query(Player).one().id, player_id)
             self.assertEqual(db.query(PlayerIdentity).count(), 2)
             self.assertEqual(db.query(BattingStats).one().source, "other")
+
+    def reference_dataset(self):
+        person = copy.deepcopy(FIXTURE["people"][0])
+        for block in person["stats"]:
+            hitting = block["group"]["displayName"] == "hitting"
+            stat = (
+                {
+                    "gamesPlayed": 2,
+                    "plateAppearances": 8,
+                    "hits": 3,
+                    "baseOnBalls": 1,
+                    "hitByPitch": 0,
+                    "totalBases": 6,
+                }
+                if hitting
+                else {"gamesPlayed": 1, "inningsPitched": "2.0", "earnedRuns": 1}
+            )
+            block["splits"] = [{"team": {"id": 147}, "season": "2026", "stat": stat}]
+        data = dataset(person=person)
+        player = data.players[0].model_copy(
+            update={
+                "batting_scope": reconciliation_scope(person, "hitting", 2026),
+                "pitching_scope": reconciliation_scope(person, "pitching", 2026),
+            }
+        )
+        return data.model_copy(update={"players": [player]})
+
+    def test_reference_release_preview_visibility_replay_and_http_consumers(self):
+        data = self.reference_dataset()
+        self.run_fixture(data)
+        from app.main import app
+
+        client = TestClient(app)
+        with TemporaryDirectory() as tmp:
+            path = archive(tmp)
+            with patch.object(settings, "reference_stats_enabled", False):
+                with self.assertRaisesRegex(ValueError, "disabled"):
+                    run_reference_import(self.engine, path, 2026, apply=True)
+                report = run_reference_import(self.engine, path, 2026)
+                self.assertEqual(report["coverage"]["ops_plus"]["counts"]["ready"], 1)
+                with Session(self.engine) as db:
+                    self.assertEqual(db.query(ReferenceRelease).count(), 0)
+            with patch.object(settings, "reference_stats_enabled", True):
+                run_reference_import(self.engine, path, 2026, apply=True)
+                self.run_fixture(data)
+                run_reference_import(self.engine, path, 2026, apply=True)
+                with Session(self.engine) as db:
+                    player = db.query(Player).one()
+                    player_id, team_id = player.id, player.team_id
+                    self.assertEqual(db.query(ReferenceRelease).count(), 1)
+                roster = client.get(f"/teams/{team_id}/roster").json()[0]
+                for kind, key, value, alias in [
+                    ("batting", "ops_plus", 121, "OPS+"),
+                    ("pitching", "era_plus", 130, "ERA+"),
+                ]:
+                    profile = client.get(f"/{kind}-stats/player/{player_id}").json()
+                    source = {
+                        "source": "Baseball-Reference",
+                        "release_date": "2026-05-02",
+                        "method": "published",
+                    }
+                    self.assertEqual(profile[key], value)
+                    self.assertEqual(profile["source"], "mlb")
+                    self.assertEqual(profile["adjusted_stat_source"], source)
+                    self.assertEqual(roster[f"{kind}_stats"], profile)
+                    self.assertEqual(client.get(f"/{kind}-stats/").json(), [profile])
+                    matches = client.get("/search", params={"q": f"{alias} >= 120"}).json()[
+                        "results"
+                    ]
+                    self.assertEqual(matches[0]["matched_stats"][0]["value"], value)
+                    self.assertEqual(matches[0]["matched_stats"][0]["adjusted_stat_source"], source)
+            with patch.object(settings, "reference_stats_enabled", False):
+                profile = client.get(f"/batting-stats/player/{player_id}").json()
+                self.assertIsNone(profile["ops_plus"])
+                self.assertIsNone(profile["adjusted_stat_source"])
+                self.assertEqual(
+                    client.get("/search", params={"q": "OPS+ >= 120"}).json()["count"], 0
+                )
+                manual = update_batting_stats(
+                    UUID(profile["id"]),
+                    BattingStatsUpdate(ops_plus=0),
+                    self.db_for_manual_update(),
+                    None,
+                )
+                self.assertEqual(manual.ops_plus, 0)
+                self.assertIsNone(manual.reference_release_id)
+                self.assertEqual(client.get("/search", params={"q": "OPS+ = 0"}).json()["count"], 1)
+
+    def db_for_manual_update(self):
+        db = Session(self.engine)
+        self.addCleanup(db.close)
+        return db
+
+    def test_reference_atomic_rejection_shared_lock_and_season_rollover(self):
+        data = self.reference_dataset()
+        self.run_fixture(data)
+        with TemporaryDirectory() as tmp, patch.object(settings, "reference_stats_enabled", True):
+            path = archive(tmp)
+            run_reference_import(self.engine, path, 2026, apply=True)
+            with Session(self.engine) as db:
+                first = db.query(ReferenceRelease).one().published_at
+            # A complete-looking second file for a different player must not advance batting.
+            partial = archive(
+                tmp, "2026-05-03", pitching=[(2026, 42, "other", "NYY", 1, 1, 6, 150, 1.5)]
+            )
+            with self.assertRaisesRegex(ValueError, "Incomplete reference release"):
+                run_reference_import(self.engine, partial, 2026, apply=True)
+            with self.assertRaisesRegex(ValueError, "predates"):
+                run_reference_import(self.engine, archive(tmp, "2026-05-01"), 2026, apply=True)
+            with self.engine.begin() as conn:
+                conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK_ID})
+                with self.assertRaisesRegex(RuntimeError, "already running"):
+                    run_reference_import(self.engine, path, 2026, apply=True)
+            with Session(self.engine) as db:
+                self.assertEqual(db.query(ReferenceRelease).one().published_at, first)
+                for model, key, val in [
+                    (BattingStats, "ops_plus", 121),
+                    (PitchingStats, "era_plus", 130),
+                ]:
+                    record = db.query(model).one()
+                    self.assertEqual(getattr(record, key), val)
+                    self.assertEqual(record.reference_release.published_at, first)
+            next_year = data.model_copy(update={"season": 2027})
+            run_import(FixtureProvider(next_year), self.engine, 2027, True)
+            with Session(self.engine) as db:
+                self.assertIsNone(db.query(BattingStats).one().ops_plus)
+                self.assertIsNone(db.query(PitchingStats).one().reference_release_id)
+
+    def test_lagging_player_retains_own_date_and_identical_archive_rechecks_mlb_inputs(self):
+        data = self.reference_dataset()
+        hitter = data.players[0]
+        peer = hitter.model_copy(
+            update={"external_id": "42", "first_name": "Test", "last_name": "Peer"}
+        )
+        data = data.model_copy(update={"players": [hitter, peer]})
+        self.run_fixture(data)
+
+        def rows(day, lag=False):
+            # First player is traded. Three total bases added in a later MLB scoring revision
+            # must trigger recalculation even when the saved release has the same hash.
+            batting = [
+                (2026, 592450, "sample", "NYY", 1, 2, 9 if lag else 8, 125, 2, 3),
+                (2026, 592450, "sample", "LAD", 2, 0, 0, "", 0, 0),
+                (2026, 42, "peer", "NYY", 1, 2, 8, 110, 2, 3),
+            ]
+            pitching = [
+                (2026, i, r, "NYY", 1, 1, 6, 130, 1.3)
+                for i, r in [(592450, "sample"), (42, "peer")]
+            ]
+            return archive(tmp, day, batting, pitching)
+
+        with TemporaryDirectory() as tmp, patch.object(settings, "reference_stats_enabled", True):
+            path = rows("2026-05-02")
+            run_reference_import(self.engine, path, 2026, apply=True)
+            corrected = hitter.batting_scope.model_copy(
+                update={"actuals": dict(hitter.batting_scope.actuals, totalBases=9)}
+            )
+            hitter = hitter.model_copy(update={"batting_scope": corrected})
+            self.run_fixture(data.model_copy(update={"players": [hitter, peer]}))
+            run_reference_import(self.engine, path, 2026, apply=True)
+            next_path = rows("2026-05-03", True)
+            report = run_reference_import(self.engine, next_path, 2026, apply=True)
+            self.assertEqual(
+                report["coverage"]["ops_plus"]["unresolved_ids"], {"scope_mismatch": ["592450"]}
+            )
+            with Session(self.engine) as db:
+                judge = db.query(BattingStats).join(Player).filter(Player.mlb_id == 592450).one()
+                other = db.query(BattingStats).join(Player).filter(Player.mlb_id == 42).one()
+                self.assertEqual(judge.ops_plus, 400)
+                self.assertEqual(judge.reference_method, "combined")
+                self.assertEqual(str(judge.reference_release.release_date), "2026-05-02")
+                self.assertEqual(str(other.reference_release.release_date), "2026-05-03")
+            # Identical date with an edited member is a conflicting source release.
+            with self.assertRaisesRegex(ValueError, "contents or calculation"):
+                run_reference_import(self.engine, rows("2026-05-03"), 2026, apply=True)
 
     def test_lock_and_bad_fetch_leave_dataset_intact(self):
         self.run_fixture()

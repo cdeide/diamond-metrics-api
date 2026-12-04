@@ -6,6 +6,7 @@ from app.schemas.pitching_stats import (
     PitchingStatsUpdate,
 )
 from app.schemas.player import PlayerCreate, PlayerResponse
+from app.schemas.reference_stats import AdjustedStatSource
 from app.schemas.team import TeamCreate, TeamResponse
 from app.schemas.user import (
     BrowserToken,
@@ -18,6 +19,7 @@ from app.schemas.user import (
 )
 
 __all__ = [
+    "AdjustedStatSource",
     "BrowserToken",
     "RefreshRequest",
     "UserPreferences",

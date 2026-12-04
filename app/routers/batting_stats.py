@@ -57,11 +57,31 @@ def update_batting_stats(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_admin),
 ):
-    db_stats = db.query(BattingStats).filter(BattingStats.id == stats_id).first()
+    db_stats = (
+        db.query(BattingStats)
+        .filter(BattingStats.id == stats_id)
+        .with_for_update(of=BattingStats)
+        .first()
+    )
     if not db_stats:
         raise HTTPException(status_code=404, detail="Batting stats not found")
 
-    for key, value in stats.model_dump(exclude_unset=True).items():
+    changes = stats.model_dump(exclude_unset=True)
+    if "ops_plus" in changes:
+        db_stats.clear_reference()
+    elif db_stats.reference_release_id and changes.keys() & {
+        "games_played",
+        "hits",
+        "walks",
+        "at_bats",
+        "doubles",
+        "triples",
+        "home_runs",
+    }:
+        db_stats.ops_plus = None
+        db_stats.clear_reference()
+    db_stats.mlb_scope = None
+    for key, value in changes.items():
         setattr(db_stats, key, value)
 
     # Manual edits must not retain an upstream freshness/source claim.
