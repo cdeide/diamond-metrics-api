@@ -2,7 +2,7 @@
 
 Use the published daily files to add OPS+ and ERA+ to MLB regular-season profiles and stat search. MLB remains responsible for identities, rosters, games and the base stat line. My recommendation for the first expansion is wins above average (WAA). A defensive breakdown offers the most distinctive follow-up for position players.
 
-The OPS+ and ERA+ importer has been implemented with publication disabled. See the [operator runbook and validation results](baseball-reference-import.md) for actual behavior and the expanded WAA, WAR and defense comparisons. The following proposal records the original design. The comparison uses API main at `085b78b`, mobile main at `61bd72b`, and saved 2025 data. [MLB ingestion runbook](mlb-data-integration.md) · [Earlier source research](advanced-player-stat-sources.md)
+OPS+, ERA+, batting and pitching WAA and bWAR, outfield arm runs, catcher runs and good-play runs are implemented behind the disabled feed flag. Infield double-play runs remain research-only. See the [operator runbook and validation results](baseball-reference-import.md) for actual behavior and the expanded WAA, WAR and defense comparisons. The following proposal records the original design. The comparison uses API main at `085b78b`, mobile main at `61bd72b`, and saved 2025 data. [MLB ingestion runbook](mlb-data-integration.md) · [Earlier source research](advanced-player-stat-sources.md)
 
 ## Evidence and its limits
 

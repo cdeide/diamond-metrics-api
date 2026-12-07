@@ -5,7 +5,7 @@ import hashlib
 import io
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -25,6 +25,20 @@ class Metric:
 
 OPS = Metric("ops_plus", "war_daily_bat.txt", "PA", "OPS_plus", ("TOB_lg", "TB_lg"))
 ERA = Metric("era_plus", "war_daily_pitch.txt", "IPouts", "ERA_plus", ("ER_lg",))
+
+WIN_COLUMNS = {"waa": "WAA", "bwar": "WAR"}
+DEFENSIVE_COLUMNS = {
+    "outfield_arm_runs": "runs_outfield",
+    "catcher_runs": "runs_catcher",
+    "good_play_runs": "runs_good_plays",
+}
+OUTFIELD = {"LF", "CF", "RF", "OF"}
+DEFENSIVE_POSITIONS = {
+    "outfield_arm_runs": OUTFIELD,
+    "catcher_runs": {"C"},
+    "good_play_runs": OUTFIELD | {"C", "1B", "2B", "3B", "SS"},
+}
+
 
 # Current franchises. The dated aliases below cover relocations within this scope.
 TEAM_IDS = {
@@ -73,6 +87,8 @@ class Stint:
     opportunities: int
     rate: Decimal | None
     expected: tuple[Decimal | None, ...]
+    components: dict[str, Decimal | None] = field(default_factory=dict)
+    pitcher: bool = False
 
 
 @dataclass
@@ -95,7 +111,9 @@ def parse_file(content, season, metric):
     reader = csv.DictReader(
         io.TextIOWrapper(io.BytesIO(content), encoding="utf-8-sig", newline=""), strict=True
     )
+    columns = WIN_COLUMNS | DEFENSIVE_COLUMNS if metric == OPS else WIN_COLUMNS
     fields = {
+        *columns.values(),
         "mlb_ID",
         "player_ID",
         "year_ID",
@@ -106,6 +124,8 @@ def parse_file(content, season, metric):
         metric.rate,
         *metric.expected,
     }
+    if metric == OPS:
+        fields.add("pitcher")
     header = reader.fieldnames or []
     if not fields.issubset(header) or len(header) != len(set(header)):
         raise ValueError(f"Missing or duplicate columns in {metric.member}")
@@ -134,12 +154,54 @@ def parse_file(content, season, metric):
             or any(v is not None and v < 0 for v in expected)
         ):
             raise ValueError(f"Invalid reference opportunity or expectation for {player}")
+        if metric == OPS and row["pitcher"] not in {"Y", "N", "", "NULL"}:
+            raise ValueError(f"Invalid pitcher indicator for {player}")
         players[player].append(
-            Stint(team, games, opportunities, decimal_value(row[metric.rate]), expected)
+            Stint(
+                team,
+                games,
+                opportunities,
+                decimal_value(row[metric.rate]),
+                expected,
+                {key: decimal_value(row[column]) for key, column in columns.items()},
+                row.get("pitcher") == "Y",
+            )
         )
     if not players:
         raise ValueError(f"No reference records for {season} in {metric.member}")
     return ReleaseFile(hashlib.sha256(content).hexdigest(), dict(players), identities)
+
+
+def component_totals(rows: list[Stint], metric: Metric, positions: set[str]):
+    """Aggregate the published stint values for one player, season and role."""
+    active = [r for r in rows if r.games] if metric == ERA else rows
+    totals = {}
+    for key in WIN_COLUMNS:
+        values = [
+            row.components[key]
+            for row in active
+            if not (
+                row.pitcher
+                and not row.games
+                and not row.opportunities
+                and row.components[key] is None
+            )
+        ]
+        if not values or None in values:
+            totals[key] = None
+            continue
+        if metric == ERA and key == "waa":
+            values = [v.quantize(Decimal(".01"), rounding=ROUND_HALF_UP) for v in values]
+        totals[key] = sum(values).quantize(Decimal(".1"), rounding=ROUND_HALF_UP)
+    if metric == OPS:
+        for key, applicable in DEFENSIVE_POSITIONS.items():
+            values = [r.components[key] for r in rows]
+            totals[key] = (
+                int(sum(values).to_integral_value(rounding=ROUND_HALF_UP))
+                if positions & applicable and None not in values
+                else None
+            )
+    return totals
 
 
 def read_archive(path: Path, season: int):
@@ -171,23 +233,28 @@ class IndexResult:
     value: int | None = None
 
 
+def matching_games(rows, scope, season):
+    teams = team_ids(season)
+    games = Counter()
+    for row in rows:
+        games[str(teams[row.team])] += row.games
+    return sum(games.values()) == scope.total.games and games == Counter(
+        {team: time.games for team, time in scope.teams.items()}
+    )
+
+
 def reconcile(rows: list[Stint], scope: SeasonScope, season: int, metric: Metric):
     teams = team_ids(season)
-    games, opportunities = Counter(), Counter()
+    opportunities = Counter()
     for row in rows:
         if row.team not in teams:
             return IndexResult("unknown_team")
         team = str(teams[row.team])
-        games[team] += row.games
         opportunities[team] += row.opportunities
     # Batting G can differ across providers at identical PA (including by team).
     # Pitching G distinguishes an actual zero-out outing from an unused stint.
-    pitching_games_differ = metric == ERA and (
-        sum(games.values()) != scope.total.games
-        or games != Counter({k: v.games for k, v in scope.teams.items()})
-    )
     if (
-        pitching_games_differ
+        (metric == ERA and not matching_games(rows, scope, season))
         or sum(opportunities.values()) != scope.total.opportunities
         or opportunities != Counter({k: v.opportunities for k, v in scope.teams.items()})
     ):

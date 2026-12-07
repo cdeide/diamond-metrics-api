@@ -118,7 +118,9 @@ class PostgresSearchBackend:
             column = getattr(model, target.key)
             ordering = column.asc() if stat_filter.operator in {"<", "<="} else column.desc()
             adjusted = target.key in {"ops_plus", "era_plus"}
-            selection = model if adjusted else column.label("matched_value")
+            component = target.key in model.component_keys
+            reference_stat = adjusted or component
+            selection = model if reference_stat else column.label("matched_value")
             rows = (
                 self.db.query(Player, Team, selection)
                 .join(model, model.player_id == Player.id)
@@ -138,13 +140,18 @@ class PostgresSearchBackend:
             for player, team, matched_value in rows:
                 player_key = str(player.id)
                 numeric_value = float(
-                    getattr(matched_value, target.key) if adjusted else matched_value
+                    getattr(matched_value, target.key) if reference_stat else matched_value
                 )
                 display_value: int | float = (
                     int(numeric_value) if numeric_value.is_integer() else numeric_value
                 )
+                source = None
+                if component:
+                    source = matched_value.component_stat_source
+                elif adjusted:
+                    source = matched_value.adjusted_stat_source
                 match = MatchedStat(
-                    adjusted_stat_source=matched_value.adjusted_stat_source if adjusted else None,
+                    adjusted_stat_source=source,
                     key=target.key,
                     label=target.label,
                     value=display_value,

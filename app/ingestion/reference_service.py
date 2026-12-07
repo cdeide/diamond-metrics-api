@@ -5,12 +5,21 @@ import json
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.ingestion.contracts import SeasonScope
-from app.ingestion.reference import ERA, OPS, read_archive, reconcile
+from app.ingestion.reference import (
+    ERA,
+    OPS,
+    IndexResult,
+    component_totals,
+    matching_games,
+    read_archive,
+    reconcile,
+)
 from app.ingestion.service import import_connection
 from app.models import BattingStats, PitchingStats, Player, PlayerIdentity, ReferenceRelease
 
@@ -20,12 +29,22 @@ CALCULATION_VERSION = 1
 @dataclass
 class Coverage:
     counts: Counter = field(default_factory=Counter)
+    defined_components: Counter = field(default_factory=Counter)
     unresolved_ids: dict[str, list[str]] = field(default_factory=dict)
     blockers: list[str] = field(default_factory=list)
 
     def unresolved(self, status, mlb_id):
         self.counts[status] += 1
         self.unresolved_ids.setdefault(status, []).append(mlb_id)
+
+
+@dataclass
+class StagedStats:
+    row: BattingStats | PitchingStats
+    index: IndexResult
+    components: dict[str, Decimal | int | None] | None
+    method: str
+    signature: str
 
 
 def stage_role(db, model, metric, source_file, season):
@@ -58,23 +77,38 @@ def stage_role(db, model, metric, source_file, season):
             eligible += 1
             expected_teams.update(k for k, v in scope.teams.items() if v.opportunities)
         if not rows:
-            if scope.total.opportunities:
-                missing += 1
+            if scope.total.opportunities or stats.component_release_id:
+                if scope.total.opportunities:
+                    missing += 1
                 report.unresolved("missing_reference", mlb_id)
-                if stats.reference_release_id:
+                if stats.reference_release_id or stats.component_release_id:
                     report.blockers.append(f"Previously published player {mlb_id} missing")
             else:
                 report.counts["no_reference_or_opportunities"] += 1
             continue
         result = reconcile(rows, scope, season, metric)
-        if result.status not in {"ready", "undefined", "no_opportunities"}:
+        if result.status in {"scope_mismatch", "unknown_team"}:
             report.unresolved(result.status, mlb_id)
             continue
-        report.counts[result.status] += 1
-        checked_teams.update(k for k, v in scope.teams.items() if v.opportunities)
+        if result.status == "missing_input":
+            report.unresolved(result.status, mlb_id)
+        else:
+            report.counts[result.status] += 1
+            checked_teams.update(k for k, v in scope.teams.items() if v.opportunities)
+        components = None
+        if metric == OPS and not matching_games(rows, scope, season):
+            # A defensive appearance can change wins and runs without a plate appearance.
+            report.unresolved("component_games_mismatch", mlb_id)
+        else:
+            components = component_totals(rows, metric, set(scope.fielding_positions))
+            report.defined_components.update(
+                key for key, value in components.items() if value is not None
+            )
         method = "published" if len(rows) == 1 else "combined"
-        signature = hashlib.sha256(json.dumps(stats.mlb_scope, sort_keys=True).encode()).hexdigest()
-        results.append((stats, result.value, method, signature))
+        # Position eligibility only affects the defensive components. Preserve v1 index signatures.
+        index_scope = scope.model_dump(exclude={"fielding_positions"})
+        signature = hashlib.sha256(json.dumps(index_scope, sort_keys=True).encode()).hexdigest()
+        results.append(StagedStats(stats, result, components, method, signature))
     report.counts["eligible"] = eligible
     report.counts["outside_mlb_snapshot"] = len(source_file.players.keys() - seen)
     if not eligible or expected_teams - checked_teams:
@@ -84,6 +118,42 @@ def stage_role(db, model, metric, source_file, season):
     if eligible and missing / eligible > 0.05:
         report.blockers.append("More than 5% of eligible MLB players missing from the file")
     return report, results
+
+
+def same_release_files(previous, release):
+    return previous is not None and (
+        previous.batting_sha256,
+        previous.pitching_sha256,
+        previous.calculation_version,
+    ) == (release.batting_sha256, release.pitching_sha256, release.calculation_version)
+
+
+def publish_role(staged, metric, release):
+    row = staged.row
+    # A v1 archive can be replayed after migration. Evaluate the new metrics even
+    # when the previously published index and its reconciliation signature match.
+    if staged.index.status != "missing_input":
+        if (
+            not same_release_files(row.reference_release, release)
+            or row.reference_input_hash != staged.signature
+        ):
+            setattr(row, metric.key, staged.index.value)
+            row.reference_release = release
+            row.reference_method = staged.method
+            row.reference_input_hash = staged.signature
+    if staged.components is None:
+        return
+    if any(v is not None for v in staged.components.values()):
+        if same_release_files(row.component_release, release) and all(
+            getattr(row, "_" + key) == value for key, value in staged.components.items()
+        ):
+            return
+        for key, value in staged.components.items():
+            setattr(row, "_" + key, value)
+        row.component_release = release
+        row.component_method = staged.method
+    elif row.component_release_id:
+        row.clear_components()
 
 
 def run_reference_import(engine, archive, season, *, apply=False):
@@ -133,26 +203,19 @@ def run_reference_import(engine, archive, season, *, apply=False):
                 raise ValueError("Incomplete reference release: " + ", ".join(blockers))
             db.add(release)
             for metric, rows in staged.items():
-                for stats, value, method, signature in rows:
-                    prior = stats.reference_release
-                    if (
-                        prior
-                        and (prior.batting_sha256, prior.pitching_sha256) == hashes
-                        and prior.calculation_version == CALCULATION_VERSION
-                        and stats.reference_input_hash == signature
-                    ):
-                        continue
-                    setattr(stats, metric.key, value)
-                    stats.reference_release = release
-                    stats.reference_method = method
-                    stats.reference_input_hash = signature
+                for staged_stats in rows:
+                    publish_role(staged_stats, metric, release)
             db.commit()
     return {
         "season": season,
         "release_date": date.isoformat(),
         "applied": apply,
         "coverage": {
-            k: {"counts": dict(v.counts), "unresolved_ids": v.unresolved_ids}
+            k: {
+                "counts": dict(v.counts),
+                "defined_components": dict(v.defined_components),
+                "unresolved_ids": v.unresolved_ids,
+            }
             for k, v in coverage.items()
         },
         "blockers": blockers,

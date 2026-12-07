@@ -1,11 +1,20 @@
 import uuid
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import (
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
 from app.database import Base
-from app.models.reference_stats import ReferenceStatMixin, visible_index
+from app.models.reference_stats import ReferenceStatMixin, reference_component, visible_index
 
 
 class PitchingStats(ReferenceStatMixin, Base):
@@ -35,6 +44,12 @@ class PitchingStats(ReferenceStatMixin, Base):
     # Standard rate stats
     era = Column(Float, nullable=True)  # Earned Run Average
     whip = Column(Float, nullable=True)  # Walks + Hits per Inning Pitched
+
+    component_keys = ("waa", "bwar")
+    _waa = Column("waa", Numeric(scale=1))
+    waa = reference_component("_waa")
+    _bwar = Column("bwar", Numeric(scale=1))
+    bwar = reference_component("_bwar")
 
     # Advanced metrics
     _era_plus = Column("era_plus", Integer, nullable=True)

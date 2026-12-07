@@ -73,13 +73,16 @@ def update_pitching_stats(
         raise HTTPException(status_code=404, detail="Pitching stats not found")
 
     changes = stats.model_dump(exclude_unset=True)
-    if "era_plus" in changes:
-        db_stats.clear_reference()
-    elif db_stats.reference_release_id and changes.keys() & {
+    changed_inputs = changes.keys() & {
         "games_played",
         "innings_pitched",
         "earned_runs",
-    }:
+    }
+    if changed_inputs:
+        db_stats.clear_components()
+    if "era_plus" in changes:
+        db_stats.clear_reference()
+    elif db_stats.reference_release_id and changed_inputs:
         db_stats.era_plus = None
         db_stats.clear_reference()
     db_stats.mlb_scope = None

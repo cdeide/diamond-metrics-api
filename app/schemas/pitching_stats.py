@@ -51,6 +51,9 @@ class PitchingStatsUpdate(PitchingStatsBase):
 
 
 class PitchingStatsResponse(PitchingStatsBase):
+    component_stat_source: AdjustedStatSource | None = None
+    waa: float | None = None
+    bwar: float | None = None
     adjusted_stat_source: AdjustedStatSource | None = None
     id: UUID
     player_id: UUID

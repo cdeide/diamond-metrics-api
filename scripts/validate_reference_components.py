@@ -8,6 +8,18 @@ from decimal import ROUND_HALF_UP, Decimal
 from html.parser import HTMLParser
 from pathlib import Path
 
+from app.ingestion.mlb import reconciliation_scope
+from app.ingestion.reference import (
+    DEFENSIVE_COLUMNS,
+    ERA,
+    OPS,
+    WIN_COLUMNS,
+    component_totals,
+    matching_games,
+    parse_file,
+    reconcile,
+)
+
 POSITIONS = ("c", "1b", "2b", "3b", "ss", "of")
 DEFENSE = {
     "runs_outfield": (("of",), ("bis_runs_outfield",)),
@@ -82,33 +94,20 @@ def summed(values):
     return sum(values, Decimal(0)) if values and None not in values else None
 
 
-def compare(players, column, benchmarks, precision, *, pitching=False):
+def compare(players, benchmarks, withheld=None):
     counts = defaultdict(Counter)
     differences = []
     for player, published in benchmarks.items():
-        stints = players.get(player, [])
-        cohort = "multi" if len(stints) > 1 else "single" if stints else "no_csv"
-        active = [r for r in stints if int(r["G"])] if pitching else stints
-        if not pitching and column in {"WAR", "WAA"}:
-            # Pitcher-only rows can have fielding innings but no position-player value.
-            active = [
-                r
-                for r in active
-                if not (
-                    r["pitcher"] == "Y" and r["G"] == r["PA"] == "0" and number(r[column]) is None
-                )
-            ]
-        values = [number(r[column]) for r in active]
-        if pitching and column == "WAA":
-            # Empirically matches the published 2025 WAA column at display precision.
-            values = [
-                v.quantize(Decimal(".01"), rounding=ROUND_HALF_UP) if v is not None else None
-                for v in values
-            ]
-        actual = summed(values)
-        if published is None or actual is None:
-            status = "missing_benchmark" if published is None else "missing_csv"
-        elif actual.quantize(Decimal(precision), rounding=ROUND_HALF_UP) == published:
+        stint_count, actual = players.get(player, (0, None))
+        reason = (withheld or {}).get(player)
+        cohort = "multi" if stint_count > 1 else "single" if stint_count else "no_csv"
+        if published is None:
+            status = "missing_benchmark"
+        elif reason:
+            status = reason
+        elif actual is None:
+            status = "missing_csv"
+        elif actual == published:
             status = "match"
         else:
             status = "difference"
@@ -123,29 +122,28 @@ def compare(players, column, benchmarks, precision, *, pitching=False):
     }
 
 
-def read_players(path, season):
-    result = defaultdict(list)
+def infield_totals(path, season):
+    # This component is still research-only. No infield values enter the production importer.
+    stints = defaultdict(list)
     with path.open(encoding="utf-8-sig", newline="") as f:
         for row in csv.DictReader(f):
             if row["year_ID"] == str(season):
-                result[row["player_ID"]].append(row)
-    return result
+                stints[row["player_ID"]].append(number(row["runs_infield"]))
+    totals = {}
+    for player, values in stints.items():
+        value = summed(values)
+        totals[player] = (
+            len(values),
+            value.to_integral_value(rounding=ROUND_HALF_UP) if value is not None else None,
+        )
+    return totals
 
 
-def validate(batting, pitching, season, directory):
+def validate(batting, pitching, season, directory, mlb_people=None):
     report = {}
-    batters = read_players(batting, season)
-    for group, prefix, players in (
-        ("batting", "b", batters),
-        ("pitching", "p", read_players(pitching, season)),
-    ):
-        table = read_table(directory / f"{season}-value-{group}.html", f"players_value_{group}")
-        for column in ("WAA", "WAR"):
-            benchmarks = {p: number(row[f"{prefix}_{column.lower()}"]) for p, row in table.items()}
-            report[f"{group}_{column}"] = compare(
-                players, column, benchmarks, "0.1", pitching=group == "pitching"
-            )
-
+    people = None
+    if mlb_people is not None:
+        people = {str(p["id"]): p for p in json.loads(mlb_people.read_text())["people"]}
     tables = {
         pos: read_table(
             directory / f"{season}-{pos}-fielding.html",
@@ -153,13 +151,62 @@ def validate(batting, pitching, season, directory):
         )
         for pos in POSITIONS
     }
+    # Saved position tables supply the eligible cohort for this offline comparison.
+    # In production the positions come from MLB season fielding appearances.
+    player_positions = defaultdict(set)
+    for position, table in tables.items():
+        for player in table:
+            player_positions[player].add(position.upper())
+    defense = defaultdict(dict)
+    withheld = {"batting": {}, "pitching": {}}
+    for group, prefix, path, metric in (
+        ("batting", "b", batting, OPS),
+        ("pitching", "p", pitching, ERA),
+    ):
+        parsed = parse_file(path.read_bytes(), season, metric)
+        wins = defaultdict(dict)
+        for mlb_id, stints in parsed.players.items():
+            player = parsed.reference_ids[mlb_id]
+            positions = player_positions[player]
+            if people is not None:
+                person = people.get(mlb_id)
+                scope = (
+                    reconciliation_scope(person, "hitting" if metric == OPS else "pitching", season)
+                    if person
+                    else None
+                )
+                if scope is None:
+                    withheld[group][player] = "missing_mlb_scope"
+                elif reconcile(stints, scope, season, metric).status in {
+                    "scope_mismatch",
+                    "unknown_team",
+                }:
+                    withheld[group][player] = "scope_mismatch"
+                elif not matching_games(stints, scope, season):
+                    withheld[group][player] = "component_games_mismatch"
+                positions = set(scope.fielding_positions) if scope else set()
+            totals = component_totals(stints, metric, positions)
+            for key, column in WIN_COLUMNS.items():
+                wins[column][player] = (len(stints), totals[key])
+            if metric == OPS:
+                for key, column in DEFENSIVE_COLUMNS.items():
+                    defense[column][player] = (len(stints), totals[key])
+        table = read_table(directory / f"{season}-value-{group}.html", f"players_value_{group}")
+        for column in WIN_COLUMNS.values():
+            players = wins[column]
+            benchmarks = {p: number(row[f"{prefix}_{column.lower()}"]) for p, row in table.items()}
+            report[f"{group}_{column}"] = compare(players, benchmarks, withheld[group])
+
+    defense["runs_infield"] = infield_totals(batting, season)
     for column, (positions, fields) in DEFENSE.items():
         values = defaultdict(list)
         for pos in positions:
             for player, row in tables[pos].items():
                 values[player].extend(number(row[f]) for f in fields)
         benchmarks = {p: summed(v) for p, v in values.items()}
-        report[column] = compare(batters, column, benchmarks, "1")
+        report[column] = compare(
+            defense[column], benchmarks, withheld["batting"] if column != "runs_infield" else None
+        )
         if column == "runs_infield":
             # The league 1B/3B tables omit the double-play component. Check the
             # cohort whose infield workload is fully covered by the SS/2B tables.
@@ -168,7 +215,7 @@ def validate(batting, pitching, season, directory):
                 for p, v in benchmarks.items()
                 if p not in tables["1b"] and p not in tables["3b"]
             }
-            report["runs_infield_middle_only"] = compare(batters, column, middle_only, "1")
+            report["runs_infield_middle_only"] = compare(defense[column], middle_only)
     return report
 
 
@@ -178,9 +225,17 @@ def main():
     parser.add_argument("--pitching", type=Path, required=True)
     parser.add_argument("--season", type=int, required=True)
     parser.add_argument("--benchmark-dir", type=Path, required=True)
+    parser.add_argument(
+        "--mlb-people",
+        type=Path,
+        help="Replay MLB workload and fielding eligibility using saved regular-season hitting, pitching and fielding splits.",
+    )
     args = parser.parse_args()
     print(
-        json.dumps(validate(args.batting, args.pitching, args.season, args.benchmark_dir), indent=2)
+        json.dumps(
+            validate(args.batting, args.pitching, args.season, args.benchmark_dir, args.mlb_people),
+            indent=2,
+        )
     )
 
 

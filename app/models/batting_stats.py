@@ -1,11 +1,20 @@
 import uuid
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import (
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
 from app.database import Base
-from app.models.reference_stats import ReferenceStatMixin, visible_index
+from app.models.reference_stats import ReferenceStatMixin, reference_component, visible_index
 
 
 class BattingStats(ReferenceStatMixin, Base):
@@ -37,6 +46,18 @@ class BattingStats(ReferenceStatMixin, Base):
     on_base_percentage = Column(Float, nullable=True)
     slugging_percentage = Column(Float, nullable=True)
     ops = Column(Float, nullable=True)  # On-base Plus Slugging
+
+    component_keys = ("waa", "bwar", "outfield_arm_runs", "catcher_runs", "good_play_runs")
+    _waa = Column("waa", Numeric(scale=1))
+    waa = reference_component("_waa")
+    _bwar = Column("bwar", Numeric(scale=1))
+    bwar = reference_component("_bwar")
+    _outfield_arm_runs = Column("outfield_arm_runs", Integer)
+    outfield_arm_runs = reference_component("_outfield_arm_runs")
+    _catcher_runs = Column("catcher_runs", Integer)
+    catcher_runs = reference_component("_catcher_runs")
+    _good_play_runs = Column("good_play_runs", Integer)
+    good_play_runs = reference_component("_good_play_runs")
 
     # Advanced metrics
     _ops_plus = Column("ops_plus", Integer, nullable=True)

@@ -178,6 +178,10 @@ def _apply_players(db, dataset, report, crosswalk, teams, now):
             schema = BattingStatsBase if kind == "batting" else PitchingStatsBase
             index = "ops_plus" if kind == "batting" else "era_plus"
             values = {key: getattr(payload, key, None) for key in schema.model_fields}
+            if stats.component_release_id and (
+                stats.season != dataset.season or dataset.provider != "mlb"
+            ):
+                stats.clear_components()
             if stats.reference_release_id:
                 if stats.season == dataset.season and dataset.provider == "mlb":
                     values.pop(index)

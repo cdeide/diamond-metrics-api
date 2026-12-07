@@ -105,6 +105,26 @@ class AuthMigrationTests(unittest.TestCase):
             ),
             {"id": uuid.uuid4(), "player": player, "release": release},
         )
+        command.upgrade(self.config, "74ea10cf5082")
+        for table, index, value in [
+            ("batting_stats", "ops_plus", 111),
+            ("pitching_stats", "era_plus", 121),
+        ]:
+            row = self.connection.execute(
+                text(f"SELECT {index}, waa, bwar, component_release_id FROM {table}")
+            ).one()
+            self.assertEqual(tuple(row), (value, None, None, None))
+        self.connection.execute(
+            text(
+                "UPDATE batting_stats SET war=4.1, bwar=3.7, catcher_runs=0, component_release_id=:id"
+            ),
+            {"id": release},
+        )
+        command.downgrade(self.config, "96c1f52e61bc")
+        self.assertEqual(self.connection.scalar(text("SELECT war FROM batting_stats")), 4.1)
+        self.assertEqual(
+            self.connection.scalar(text("SELECT reference_release_id FROM pitching_stats")), release
+        )
         command.downgrade(self.config, "4b74e5ad91f8")
         self.assertEqual(self.connection.scalar(text("SELECT ops_plus FROM batting_stats")), 111)
         self.assertIsNone(self.connection.scalar(text("SELECT era_plus FROM pitching_stats")))

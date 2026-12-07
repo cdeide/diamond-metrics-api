@@ -67,9 +67,7 @@ def update_batting_stats(
         raise HTTPException(status_code=404, detail="Batting stats not found")
 
     changes = stats.model_dump(exclude_unset=True)
-    if "ops_plus" in changes:
-        db_stats.clear_reference()
-    elif db_stats.reference_release_id and changes.keys() & {
+    changed_inputs = changes.keys() & {
         "games_played",
         "hits",
         "walks",
@@ -77,7 +75,12 @@ def update_batting_stats(
         "doubles",
         "triples",
         "home_runs",
-    }:
+    }
+    if changed_inputs:
+        db_stats.clear_components()
+    if "ops_plus" in changes:
+        db_stats.clear_reference()
+    elif db_stats.reference_release_id and changed_inputs:
         db_stats.ops_plus = None
         db_stats.clear_reference()
     db_stats.mlb_scope = None

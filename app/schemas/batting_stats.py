@@ -55,6 +55,12 @@ class BattingStatsUpdate(BattingStatsBase):
 
 
 class BattingStatsResponse(BattingStatsBase):
+    component_stat_source: AdjustedStatSource | None = None
+    waa: float | None = None
+    bwar: float | None = None
+    outfield_arm_runs: int | None = None
+    catcher_runs: int | None = None
+    good_play_runs: int | None = None
     adjusted_stat_source: AdjustedStatSource | None = None
     id: UUID
     player_id: UUID

@@ -169,6 +169,17 @@ def season_stats(person, group, season):
     return normalize_stats(standard or {}, group, advanced or {})
 
 
+def fielding_positions(person, season):
+    positions = set()
+    for split in season_splits(person, "fielding", season)["season"]:
+        stat = split["stat"]
+        games = str(stat.get("gamesPlayed", stat.get("games", "")))
+        position = (stat.get("position") or split.get("position") or {}).get("abbreviation")
+        if position and games.isascii() and games.isdigit() and int(games) > 0:
+            positions.add(position)
+    return sorted(positions)
+
+
 def reconciliation_scope(person, group, season):
     """Keep the exact totals and team opportunities used by this MLB snapshot."""
     splits = season_splits(person, group, season)["season"]
@@ -205,6 +216,7 @@ def reconciliation_scope(person, group, season):
                 k: PlayingTime(games=g, opportunities=opportunities[k]) for k, g in games.items()
             },
             actuals={k: count(total, k) for k in fields},
+            fielding_positions=fielding_positions(person, season) if group == "hitting" else [],
         )
     except (ValueError, KeyError):
         # Incomplete optional scope must not interrupt the core MLB roster import.

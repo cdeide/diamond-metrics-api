@@ -38,6 +38,7 @@ class SeasonScope(Record):
     total: PlayingTime
     teams: dict[str, PlayingTime]
     actuals: dict[str, int]
+    fielding_positions: list[str] = Field(default_factory=list)
 
 
 class PlayerRecord(Record):

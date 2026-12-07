@@ -6,7 +6,7 @@ The backend for [Diamond Metrics Mobile](https://github.com/cdeide/diamond-metri
 
 The [importer](app/ingestion/) matches MLB player IDs to local UUIDs and combines current 40-man rosters with regular-season totals for the configured season. A player keeps the same local identity when their team changes. The API also serves player and team search, account preferences, and favorite-player selections.
 
-Missing statistics stay null. For example, the importer derives isolated power (ISO) from slugging percentage minus batting average when both values are available. The current MLB adapter does not supply WAR, wRC+, OPS+, ERA+, or FIP. See the [ingestion guide](docs/mlb-data-integration.md) for field coverage.
+Missing statistics stay null. For example, the importer derives isolated power (ISO) from slugging percentage minus batting average when both values are available. The MLB adapter supplies WAR, wRC+ and FIP. OPS+, ERA+, WAA, bWAR and three defensive run components use a separate, disabled feed. See the [MLB ingestion guide](docs/mlb-data-integration.md) and [Baseball-Reference import guide](docs/baseball-reference-import.md) for field coverage.
 
 ## Run locally
 
