@@ -41,6 +41,8 @@ and MLB's position-specific Ultimate Zone Rating (UZR).
 
 ## Implementation status
 
+The [supplemental import runbook](baseball-reference-import.md) records the disabled OPS+, ERA+, WAA, bWAR and defensive feed and its completed-season checks. The sequence below describes the initial MLB integration.
+
 1. The MLB adapter now imports the 16 verified hitting metrics, 13 pitching metrics, and position-specific UZR. Existing mobile WAR, wRC+, wOBA, and FIP fields consume the enriched batting and pitching responses. UZR is available through the fielding endpoint. [Current adapter](../app/ingestion/mlb.py) · [Ingestion rules](mlb-data-integration.md)
 2. In a second increment, use the two Baseball-Reference files for OPS+ and ERA+ once the intended use is covered. Match `mlb_ID` and `year_ID` to an existing MLB mapping, then its local UUID. Check `team_ID` and `stint_ID` before selecting a rate. Round the final verified indices to the API’s integer precision, including MLB’s decimal wRC+. Keep the source and refresh time of the supplemental fields distinguishable from the base snapshot. A failed supplemental refresh must not produce fresh-looking values. [Batting contract](../app/schemas/batting_stats.py) · [Pitching contract](../app/schemas/pitching_stats.py)
 3. Verify single-team, traded, two-way, and low-playing-time players plus a missing row, real zero, and season rollover. Confirm values and source labels on the player profile and in search. These fields already exist in the API and mobile stat definitions, so a replacement provider or a new endpoint is unnecessary for the first increment.

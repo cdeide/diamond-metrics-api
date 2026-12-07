@@ -1,5 +1,6 @@
 """Atomic persistence of normalized snapshots. All relationships use local UUIDs."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from uuid import UUID
@@ -18,6 +19,8 @@ from app.models import (
     Team,
     TeamIdentity,
 )
+from app.schemas.batting_stats import BattingStatsBase
+from app.schemas.pitching_stats import PitchingStatsBase
 
 LOCK_ID = 724861039
 
@@ -142,6 +145,8 @@ def _apply_players(db, dataset, report, crosswalk, teams, now):
                 "batting",
                 "pitching",
                 "fielding",
+                "batting_scope",
+                "pitching_scope",
             }
         )
         values.update(
@@ -170,15 +175,24 @@ def _apply_players(db, dataset, report, crosswalk, teams, now):
             if new_stats:
                 stats = model(player_id=player.id)
                 db.add(stats)
-            fields = {c.name for c in model.__table__.columns} - {
-                "id",
-                "player_id",
-                "season",
-                "source",
-                "imported_at",
-            }
-            values = {key: getattr(payload, key, None) for key in fields}
-            values.update(season=dataset.season, source=dataset.provider)
+            schema = BattingStatsBase if kind == "batting" else PitchingStatsBase
+            index = "ops_plus" if kind == "batting" else "era_plus"
+            values = {key: getattr(payload, key, None) for key in schema.model_fields}
+            if stats.component_release_id and (
+                stats.season != dataset.season or dataset.provider != "mlb"
+            ):
+                stats.clear_components()
+            if stats.reference_release_id:
+                if stats.season == dataset.season and dataset.provider == "mlb":
+                    values.pop(index)
+                else:
+                    stats.clear_reference()
+            scope = getattr(data, f"{kind}_scope")
+            values.update(
+                season=dataset.season,
+                source=dataset.provider,
+                mlb_scope=scope.model_dump() if scope and dataset.provider == "mlb" else None,
+            )
             changed = update(stats, values)
             stats.imported_at = now
             report.record(kind, "created" if new_stats else "updated" if changed else "unchanged")
@@ -238,11 +252,10 @@ def ensure_identity(db, model, fk, local_id, provider, external_id):
         db.flush()
 
 
-def run_import(provider, engine, season, apply=False, crosswalk=None):
-    """For the manual CLI/future scheduler. PostgreSQL session lock spans fetch/apply."""
+@contextmanager
+def import_connection(engine):
     if engine.dialect.name != "postgresql":
         raise ValueError("Imports require PostgreSQL advisory locking")
-    report = ImportReport(provider.name, season)
     with engine.connect() as connection:
         locked = connection.execute(
             text("SELECT pg_try_advisory_lock(:key)"), {"key": LOCK_ID}
@@ -251,23 +264,29 @@ def run_import(provider, engine, season, apply=False, crosswalk=None):
         if not locked:
             raise RuntimeError("Another import is already running")
         try:
-            dataset = provider.fetch(season)
-            if dataset.provider != provider.name or dataset.season != season:
-                raise ValueError("Provider returned a different source or season")
-            with Session(bind=connection, autoflush=False) as db:
-                try:
-                    apply_dataset(db, dataset, report, crosswalk)
-                    if apply:
-                        db.commit()
-                        report.applied = True
-                    else:
-                        db.rollback()
-                except Exception:
-                    db.rollback()
-                    raise
+            yield connection
         finally:
             connection.rollback()
             connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": LOCK_ID})
             connection.commit()
+
+
+def run_import(provider, engine, season, apply=False, crosswalk=None):
+    report = ImportReport(provider.name, season)
+    with import_connection(engine) as connection:
+        dataset = provider.fetch(season)
+        if dataset.provider != provider.name or dataset.season != season:
+            raise ValueError("Provider returned a different source or season")
+        with Session(bind=connection, autoflush=False) as db:
+            try:
+                apply_dataset(db, dataset, report, crosswalk)
+                if apply:
+                    db.commit()
+                    report.applied = True
+                else:
+                    db.rollback()
+            except Exception:
+                db.rollback()
+                raise
     report.completed_at = datetime.now(timezone.utc).isoformat()
     return report

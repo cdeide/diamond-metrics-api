@@ -4,13 +4,21 @@ import json
 import math
 import re
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from app.ingestion.contracts import Dataset, FieldingSplit, PlayerRecord, TeamRecord
+from app.ingestion.contracts import (
+    Dataset,
+    FieldingSplit,
+    PlayerRecord,
+    PlayingTime,
+    SeasonScope,
+    TeamRecord,
+)
 from app.schemas.batting_stats import BattingStatsBase
 from app.schemas.pitching_stats import PitchingStatsBase
 
@@ -159,6 +167,60 @@ def season_stats(person, group, season):
     if standard is None and advanced is None:
         return None
     return normalize_stats(standard or {}, group, advanced or {})
+
+
+def fielding_positions(person, season):
+    positions = set()
+    for split in season_splits(person, "fielding", season)["season"]:
+        stat = split["stat"]
+        games = str(stat.get("gamesPlayed", stat.get("games", "")))
+        position = (stat.get("position") or split.get("position") or {}).get("abbreviation")
+        if position and games.isascii() and games.isdigit() and int(games) > 0:
+            positions.add(position)
+    return sorted(positions)
+
+
+def reconciliation_scope(person, group, season):
+    """Keep the exact totals and team opportunities used by this MLB snapshot."""
+    splits = season_splits(person, group, season)["season"]
+    total = whole_season_stat(splits, person["id"], group)
+    if total is None:
+        return None
+    opportunity = "plateAppearances" if group == "hitting" else "outs"
+    fields = (
+        ("hits", "baseOnBalls", "hitByPitch", "totalBases")
+        if group == "hitting"
+        else ("earnedRuns",)
+    )
+
+    def count(stats, key):
+        value = stats.get(key)
+        if key == "outs" and value is None and stats.get("inningsPitched") is not None:
+            return innings_to_outs(stats["inningsPitched"])
+        if isinstance(value, bool) or not str(value).isascii() or not str(value).isdigit():
+            raise ValueError("Missing or invalid reconciliation count")
+        return int(value)
+
+    try:
+        games, opportunities = Counter(), Counter()
+        for split in splits:
+            if team := split.get("team"):
+                team_id = str(team["id"])
+                games[team_id] += count(split["stat"], "gamesPlayed")
+                opportunities[team_id] += count(split["stat"], opportunity)
+        return SeasonScope(
+            total=PlayingTime(
+                games=count(total, "gamesPlayed"), opportunities=count(total, opportunity)
+            ),
+            teams={
+                k: PlayingTime(games=g, opportunities=opportunities[k]) for k, g in games.items()
+            },
+            actuals={k: count(total, k) for k in fields},
+            fielding_positions=fielding_positions(person, season) if group == "hitting" else [],
+        )
+    except (ValueError, KeyError):
+        # Incomplete optional scope must not interrupt the core MLB roster import.
+        return None
 
 
 def fielding_splits(person, season):
@@ -311,6 +373,8 @@ class MLBProvider:
                     bats=person.get("batSide", {}).get("code"),
                     throws=person.get("pitchHand", {}).get("code"),
                     photo_url=f"https://img.mlbstatic.com/mlb-photos/image/upload/w_640,f_png/v1/people/{person_id}/headshot/silo/current",
+                    batting_scope=reconciliation_scope(person, "hitting", season),
+                    pitching_scope=reconciliation_scope(person, "pitching", season),
                     batting=season_stats(person, "hitting", season),
                     pitching=season_stats(person, "pitching", season),
                     fielding=fielding_splits(person, season),

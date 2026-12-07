@@ -3,8 +3,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.schemas.reference_stats import AdjustedStatSource
+
 
 class MatchedStat(BaseModel):
+    adjusted_stat_source: AdjustedStatSource | None = None
     key: str
     label: str
     value: int | float

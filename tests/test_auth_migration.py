@@ -68,6 +68,67 @@ class AuthMigrationTests(unittest.TestCase):
         )
         self.assertEqual(self.connection.scalar(text("SELECT count(*) FROM users")), 1)
 
+    def test_reference_migration_preserves_legacy_indices_and_withdraws_attributed_values(self):
+        command.upgrade(self.config, "4b74e5ad91f8")
+        self.connection.execute(
+            text(
+                "INSERT INTO teams (id,name,city,abbreviation,league,division) VALUES (:id,'T','City','TT','AL','East')"
+            ),
+            {"id": (team := uuid.uuid4())},
+        )
+        player = uuid.uuid4()
+        self.connection.execute(
+            text(
+                "INSERT INTO players (id,first_name,last_name,team_id,position) VALUES (:id,'Test','Player',:team,'P')"
+            ),
+            {"id": player, "team": team},
+        )
+        self.connection.execute(
+            text("INSERT INTO batting_stats (id,player_id,ops_plus) VALUES (:id,:player,111)"),
+            {"id": uuid.uuid4(), "player": player},
+        )
+        command.upgrade(self.config, "96c1f52e61bc")
+        row = self.connection.execute(
+            text("SELECT ops_plus, reference_release_id FROM batting_stats")
+        ).one()
+        self.assertEqual(tuple(row), (111, None))
+        release = uuid.uuid4()
+        self.connection.execute(
+            text(
+                "INSERT INTO reference_releases (id,season,release_date,batting_sha256,pitching_sha256,published_at,calculation_version) VALUES (:id,2026,'2026-05-02','bat','pitch',now(),1)"
+            ),
+            {"id": release},
+        )
+        self.connection.execute(
+            text(
+                "INSERT INTO pitching_stats (id,player_id,era_plus,reference_release_id) VALUES (:id,:player,121,:release)"
+            ),
+            {"id": uuid.uuid4(), "player": player, "release": release},
+        )
+        command.upgrade(self.config, "74ea10cf5082")
+        for table, index, value in [
+            ("batting_stats", "ops_plus", 111),
+            ("pitching_stats", "era_plus", 121),
+        ]:
+            row = self.connection.execute(
+                text(f"SELECT {index}, waa, bwar, component_release_id FROM {table}")
+            ).one()
+            self.assertEqual(tuple(row), (value, None, None, None))
+        self.connection.execute(
+            text(
+                "UPDATE batting_stats SET war=4.1, bwar=3.7, catcher_runs=0, component_release_id=:id"
+            ),
+            {"id": release},
+        )
+        command.downgrade(self.config, "96c1f52e61bc")
+        self.assertEqual(self.connection.scalar(text("SELECT war FROM batting_stats")), 4.1)
+        self.assertEqual(
+            self.connection.scalar(text("SELECT reference_release_id FROM pitching_stats")), release
+        )
+        command.downgrade(self.config, "4b74e5ad91f8")
+        self.assertEqual(self.connection.scalar(text("SELECT ops_plus FROM batting_stats")), 111)
+        self.assertIsNone(self.connection.scalar(text("SELECT era_plus FROM pitching_stats")))
+
     def test_collision_preflight_does_not_merge_or_change_accounts(self):
         command.upgrade(self.config, "e295bc4310fa")
         for username in ("Fan", "fan"):

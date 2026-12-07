@@ -1,13 +1,23 @@
 import uuid
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import (
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
 from app.database import Base
+from app.models.reference_stats import ReferenceStatMixin, reference_component, visible_index
 
 
-class PitchingStats(Base):
+class PitchingStats(ReferenceStatMixin, Base):
     __tablename__ = "pitching_stats"
     __table_args__ = (UniqueConstraint("player_id", name="uq_pitching_stats_player_id"),)
     season = Column(Integer, nullable=True)
@@ -35,8 +45,15 @@ class PitchingStats(Base):
     era = Column(Float, nullable=True)  # Earned Run Average
     whip = Column(Float, nullable=True)  # Walks + Hits per Inning Pitched
 
+    component_keys = ("waa", "bwar")
+    _waa = Column("waa", Numeric(scale=1))
+    waa = reference_component("_waa")
+    _bwar = Column("bwar", Numeric(scale=1))
+    bwar = reference_component("_bwar")
+
     # Advanced metrics
-    era_plus = Column(Integer, nullable=True)  # ERA+ (league adjusted, 100 = average)
+    _era_plus = Column("era_plus", Integer, nullable=True)
+    era_plus = visible_index("_era_plus")  # ERA+ (league adjusted, 100 = average)
     fip = Column(Float, nullable=True)  # Fielding Independent Pitching
     war = Column(Float, nullable=True)  # Wins Above Replacement
     k_per_9 = Column(Float, nullable=True)  # Strikeouts per 9 innings

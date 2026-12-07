@@ -3,6 +3,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.schemas.reference_stats import AdjustedStatSource
+
 
 class BattingStatsBase(BaseModel):
     wraa: float | None = None
@@ -53,6 +55,13 @@ class BattingStatsUpdate(BattingStatsBase):
 
 
 class BattingStatsResponse(BattingStatsBase):
+    component_stat_source: AdjustedStatSource | None = None
+    waa: float | None = None
+    bwar: float | None = None
+    outfield_arm_runs: int | None = None
+    catcher_runs: int | None = None
+    good_play_runs: int | None = None
+    adjusted_stat_source: AdjustedStatSource | None = None
     id: UUID
     player_id: UUID
     season: int | None = None

@@ -57,6 +57,7 @@ def main():
             [
                 "-m",
                 "unittest",
+                "tests.test_reference_stats",
                 "tests.test_search_parser",
                 "tests.test_ingestion",
                 "tests.test_games",

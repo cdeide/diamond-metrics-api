@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     debug: bool = False
     search_backend: str = "postgres"
     data_provider: str = "mlb"
+    reference_stats_enabled: bool = False
     active_season: int = 2026
     auth_access_minutes: int = Field(default=15, gt=0)
     auth_session_days: int = Field(default=30, gt=0)

@@ -15,10 +15,13 @@ HTTP schemas; these documents explain ownership, lifecycle, and operational inte
 ## Operational and feature runbooks
 
 - [MLB data ingestion](mlb-data-integration.md): roster/stat imports and transaction boundaries.
+- [Baseball-Reference player stats](baseball-reference-import.md) covers offline preview, release gates and validation of OPS+, ERA+, WAA, bWAR and defensive runs.
 - [Game scoreboard](game-scoreboard.md): persisted games, freshness, sync, and local startup.
 
 ## Planning documents
 
+- [Baseball-Reference player statistics](baseball-reference-player-stats-plan.md)
+  evaluates additional metrics and defines the OPS+ and ERA+ import and rollout.
 - [Advanced player statistics sources](advanced-player-stat-sources.md) compares
   free and paid feeds, verifies sample values, and proposes an ingestion path.
 - [MLB integration plan](mlb-data-integration-plan.md): planning context. Consult the
