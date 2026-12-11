@@ -1,6 +1,8 @@
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -14,15 +16,28 @@ router = APIRouter(prefix="/batting-stats", tags=["batting stats"])
 
 
 @router.get("/", response_model=list[BattingStatsResponse])
-def get_all_batting_stats(db: Session = Depends(get_db)):
-    return db.query(BattingStats).filter(BattingStats.season == settings.active_season).all()
+def get_all_batting_stats(
+    db: Session = Depends(get_db), season: Annotated[int | None, Query(ge=1876, le=9999)] = None
+):
+    return (
+        db.query(BattingStats)
+        .filter(BattingStats.season == (season or settings.active_season))
+        .all()
+    )
 
 
 @router.get("/player/{player_id}", response_model=BattingStatsResponse)
-def get_batting_stats_by_player(player_id: UUID, db: Session = Depends(get_db)):
+def get_batting_stats_by_player(
+    player_id: UUID,
+    db: Session = Depends(get_db),
+    season: Annotated[int | None, Query(ge=1876, le=9999)] = None,
+):
     stats = (
         db.query(BattingStats)
-        .filter(BattingStats.player_id == player_id, BattingStats.season == settings.active_season)
+        .filter(
+            BattingStats.player_id == player_id,
+            BattingStats.season == (season or settings.active_season),
+        )
         .first()
     )
     if not stats:
@@ -36,16 +51,16 @@ def create_batting_stats(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_admin),
 ):
-    # Check if stats already exist for this player
-    existing = db.query(BattingStats).filter(BattingStats.player_id == stats.player_id).first()
-    if existing:
-        raise HTTPException(status_code=400, detail="Batting stats already exist for this player")
-
     db_stats = BattingStats(**stats.model_dump())
-    if db_stats.season is None:
-        db_stats.season = settings.active_season
+    db_stats.season = stats.season or settings.active_season
     db.add(db_stats)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        if error.orig.diag.constraint_name == "uq_batting_stats_player_season":
+            raise HTTPException(400, "Batting stats already exist for this player") from error
+        raise
     db.refresh(db_stats)
     return db_stats
 

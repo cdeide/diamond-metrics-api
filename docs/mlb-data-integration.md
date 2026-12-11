@@ -1,10 +1,9 @@
 # MLB ingestion: operator runbook
 
-## Prepared, not executed
-
-The migration and import CLI are ready for you to run. Implementation verification must
-not run Alembic migrations or `python -m app.import_data`, even in preview mode.
-Tests invoke the service with synthetic fixtures in disposable PostgreSQL.
+Use the roster import to refresh current membership and active-season stats.
+Use the [historical season import](#loading-a-league-wide-historical-season)
+for completed seasons or a saved league-wide snapshot. Automated ingestion
+tests use fixtures in disposable PostgreSQL.
 
 ## Run in this order
 
@@ -20,8 +19,9 @@ Tests invoke the service with synthetic fixtures in disposable PostgreSQL.
    ```
 
    The migration follows `c273cf029b13`. It creates UUID identity tables, backfills
-   MLB mappings, adds roster/stat metadata, and enforces one stat row per player
-   per kind. Duplicate existing rows stop migration with player UUIDs to investigate;
+   MLB mappings and adds roster/stat metadata. Revision `0ba6c2971e35` keys batting
+   and pitching totals by player and season, and fielding by player, season,
+   position and team. Duplicate existing rows stop the initial migration with player UUIDs to investigate;
    no rows are automatically deleted. Legacy stats retain an unknown season and
    are hidden from active-season reads until refreshed.
 4. Preview yourself:
@@ -79,7 +79,8 @@ and older identities. Use the import command for subsequent refreshes.
   team UUID. A null team ID identifies a provider row covering all teams at that
   position. A total may coexist with individual stints, so adding every row
   double counts. An empty list means there are no stored splits for the requested
-  player and active season. Imports remove superseded splits for refreshed players.
+  player and requested season. Imports remove superseded fielding splits only for
+  the player and season being refreshed.
 - Departed members retain their UUID and last-known team, with
   `is_current_roster=false`. Roster responses exclude them. Unmapped manual players
   remain untouched. Departed players keep their last snapshot and timestamp.
@@ -91,9 +92,63 @@ and older identities. Use the import command for subsequent refreshes.
 - All writes commit together. Failures roll back and exit nonzero with JSON error
   output. A connection failure during commit can make the outcome uncertain:
   inspect the database and safely rerun the idempotent import.
-- On rollover, change `ACTIVE_SEASON`, restart the backend and import. Older
-  snapshots immediately disappear from current reads. This release replaces
-  snapshots and does not retain history.
+- On rollover, change `ACTIVE_SEASON`, restart the backend and import. This sets
+  the default year for reads. Older seasons remain accessible by year.
+
+## Reading a season
+
+Pass `?season=2026` to `/batting-stats/`, `/pitching-stats/`, or a player's
+batting, pitching or fielding endpoint. For example,
+`GET /batting-stats/player/{player_uuid}?season=2025` returns that player's
+2025 line. The team roster and search continue to use the active season.
+
+An imported offensive bundle also supplies
+`GET /batting-stats/player/{player_uuid}/snapshot?season=2026` for the frozen
+MLB, Savant, derived and available Baseball-Reference stats, and
+`GET /batting-stats/player/{player_uuid}/pitches?season=2026` for the included
+pitch events. The snapshot response includes its source date. A missing bundle
+returns 404. A player with no stored pitch log returns an empty list. The
+December 2026 bundle includes a pitch log for Aaron Judge only. Supplemental
+Baseball-Reference values require `REFERENCE_STATS_ENABLED=true` when serving.
+
+## Loading a league-wide historical season
+
+Use `app.import_season` for league-wide batting and pitching totals, including
+players who have since retired or left an MLB roster. Save the complete regular-season
+MLB leaderboard for the desired year. Request each group separately with
+`stats=season,seasonAdvanced,sabermetrics`, `gameType=R`, `sportIds=1`,
+`playerPool=ALL` and a limit covering every split. The importer checks
+`totalSplits` and the year of every line. Save the MLB teams response for the
+same year when the database lacks team mappings. [Example MLB hitting leaderboard](https://statsapi.mlb.com/api/v1/stats?group=hitting&stats=season,seasonAdvanced,sabermetrics&gameType=R&sportIds=1&playerPool=ALL&season=2025&limit=4000). [Example MLB team directory](https://statsapi.mlb.com/api/v1/teams?sportId=1&season=2025).
+
+```sh
+python -m app.import_season --season 2025 --mlb 2025-hitting.json --teams 2025-teams.json
+python -m app.import_season --season 2025 --mlb 2025-hitting.json --teams 2025-teams.json --apply
+python -m app.import_season --season 2025 --mlb 2025-pitching.json --teams 2025-teams.json --apply
+```
+
+Omitting `--apply` previews all writes and rolls back. Each invocation commits one
+role and season under the same advisory lock as the roster import. Refreshing
+a year replaces its cumulative totals, so replays and in-season refreshes do
+not add games twice. Existing players retain their UUID and current membership.
+Historical players first seen in a backfill are excluded from current rosters.
+Available MLB metrics vary by year. Supply a matching offensive bundle to add
+Savant values or pitch events for that year.
+
+For the local 2026 offensive snapshot, set `DATA_DIR` to the directory containing
+`2026/` and `2026-inputs/`. The manifest lists the regular-season scope,
+source URLs, coverage and validated league totals. The archive must match its
+Baseball-Reference release digest. Supply traded-player stints for the OPS+
+reconciliation. Run the following with a verified local development database
+and the reference feature enabled for the process. Append `--apply` to commit.
+
+```sh
+REFERENCE_STATS_ENABLED=true python -m app.import_season --season 2026 \
+  --mlb "$DATA_DIR/2026-inputs/diamond-offseason-2026-mlb.json" \
+  --stints "$DATA_DIR/2026-inputs/diamond-offseason-2026-stints.json" \
+  --reference-archive "$DATA_DIR/2026-inputs/war_archive-2026-11-06.zip" \
+  --bundle "$DATA_DIR/2026" --pitch-file 592450 judge-pitches.json
+```
 
 ## Another provider or a future scheduler
 

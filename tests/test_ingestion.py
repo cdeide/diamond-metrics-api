@@ -32,6 +32,7 @@ from app.ingestion.mlb import (
     season_stats,
 )
 from app.ingestion.reference_service import run_reference_import
+from app.ingestion.season_history import import_season
 from app.ingestion.service import LOCK_ID, run_import
 from app.models import (
     BattingStats,
@@ -43,15 +44,18 @@ from app.models import (
     TeamIdentity,
 )
 from app.routers.batting_stats import (
+    create_batting_stats,
     get_all_batting_stats,
     get_batting_stats_by_player,
     update_batting_stats,
 )
 from app.routers.fielding_stats import get_fielding_stats_by_player
-from app.routers.pitching_stats import get_pitching_stats_by_player
+from app.routers.pitching_stats import create_pitching_stats, get_pitching_stats_by_player
+from app.routers.season_history import get_hitter_pitches, get_offensive_snapshot
 from app.routers.teams import get_team_roster
 from app.schemas import BattingStatsResponse, FieldingStatsResponse, PitchingStatsResponse
-from app.schemas.batting_stats import BattingStatsUpdate
+from app.schemas.batting_stats import BattingStatsCreate, BattingStatsUpdate
+from app.schemas.pitching_stats import PitchingStatsCreate
 from app.schemas.team import RosterPlayerResponse
 from app.search.base import MetricTarget, StatFilter
 from app.search.postgres import PostgresSearchBackend
@@ -434,6 +438,100 @@ class PersistenceTests(unittest.TestCase):
     def run_fixture(self, data=None, apply=True, crosswalk=None):
         return run_import(FixtureProvider(data or dataset()), self.engine, 2026, apply, crosswalk)
 
+    def test_offline_seasons_share_player_identity_and_preserve_snapshots(self):
+        self.run_fixture()
+        with Session(self.engine) as db:
+            player = db.query(Player).one()
+            player_id, roster_date = player.id, player.roster_updated_at
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            mlb_file = folder / "league.json"
+
+            def write_league(season, hits):
+                line = {
+                    "player": {"id": 592450, "firstName": "Aaron", "lastName": "Judge"},
+                    "season": str(season),
+                    "gameType": "R",
+                    "sport": {"id": 1},
+                    "team": {"id": 147},
+                    "position": {"abbreviation": "RF"},
+                    "stat": {"hits": hits, "numberOfPitches": 1},
+                }
+                block = {
+                    "group": {"displayName": "hitting"},
+                    "type": {"displayName": "season"},
+                    "totalSplits": 1,
+                    "splits": [line],
+                }
+                mlb_file.write_text(json.dumps({"stats": [block]}))
+                return line
+
+            line = write_league(2026, 10)
+            record = {
+                "mlb_id": 592450,
+                "mlb": {"season": line["stat"]},
+                "savant": {"contact": None},
+            }
+            pitch = {
+                "date": "2026-06-10",
+                "mlb_game_id": 1,
+                "at_bat_number": 3,
+                "pitch_number": 1,
+                "play_id": "ddc44982-4a61-40c2-a191-0c25bb3dad09",
+            }
+            manifest = {
+                "season": 2026,
+                "sport": "MLB",
+                "game_type": "R",
+                "snapshot_date": "2026-12-10",
+                "files": {"hitters.json": "", "pitches.json": ""},
+                "counts": {"mlb_hitting_rows": 1},
+                "league_totals_checked_against_all_30_teams": {"hits": 10},
+            }
+            for name, value in [
+                ("manifest.json", manifest),
+                ("hitters.json", [record]),
+                ("pitches.json", [pitch]),
+            ]:
+                (folder / name).write_text(json.dumps(value))
+            options = {"folder": folder, "player_pitches": [("592450", "pitches.json")]}
+            import_season(self.engine, 2026, mlb_file, **options, apply=True)
+            with Session(self.engine) as db:
+                first = get_batting_stats_by_player(player_id, db, season=2026)
+                stats_id, imported_at = first.id, first.imported_at
+            replay = import_season(self.engine, 2026, mlb_file, **options, apply=True)
+            self.assertEqual(replay["players"], {"unchanged": 1})
+            for season, hits in [(2027, 3), (2025, 50), (2004, 70)]:
+                write_league(season, hits)
+                import_season(self.engine, season, mlb_file, apply=True)
+            # An updated cumulative total replaces the previous total for the same season.
+            write_league(2027, 5)
+            import_season(self.engine, 2027, mlb_file, apply=True)
+            write_league(2027, 8)
+            import_season(self.engine, 2027, mlb_file)
+            with self.assertRaisesRegex(ValueError, "season scope"):
+                import_season(self.engine, 2025, mlb_file, apply=True)
+        with Session(self.engine) as db:
+            active = get_batting_stats_by_player(player_id, db)
+            self.assertEqual(
+                (active.id, active.imported_at, active.hits), (stats_id, imported_at, 10)
+            )
+            self.assertEqual(active.snapshot_record, record)
+            self.assertEqual(db.query(BattingStats).count(), 4)
+            self.assertEqual(
+                [get_batting_stats_by_player(player_id, db, y).hits for y in (2004, 2025, 2027)],
+                [70, 50, 5],
+            )
+            self.assertEqual(db.query(Player).one().roster_updated_at, roster_date)
+            self.assertEqual(
+                get_team_roster(active.player.team_id, db)[0].batting_stats.id, stats_id
+            )
+            self.assertEqual(get_hitter_pitches(player_id, 2026, db), [pitch])
+            self.assertEqual(get_hitter_pitches(player_id, 2027, db), [])
+            self.assertEqual(get_offensive_snapshot(player_id, 2026, db)["stats"], record)
+            with self.assertRaises(HTTPException):
+                get_offensive_snapshot(player_id, 2025, db)
+
     def test_uuid_relations_idempotency_and_preview(self):
         preview = self.run_fixture(apply=False)
         self.assertFalse(preview.applied)
@@ -465,6 +563,21 @@ class PersistenceTests(unittest.TestCase):
         with Session(self.engine) as db:
             for model, expected in ids.items():
                 self.assertEqual([r.id for r in db.query(model)], expected)
+
+    def test_admin_stat_creation_enforces_the_player_season_key(self):
+        self.run_fixture()
+        with Session(self.engine) as db:
+            player_id = db.query(Player).one().id
+            for create, schema in [
+                (create_batting_stats, BattingStatsCreate),
+                (create_pitching_stats, PitchingStatsCreate),
+            ]:
+                old = schema(player_id=player_id, season=1999)
+                self.assertEqual(create(old, db, None).season, 1999)
+                for duplicate in (old, schema(player_id=player_id)):
+                    with self.assertRaises(HTTPException) as error:
+                        create(duplicate, db, None)
+                    self.assertEqual(error.exception.status_code, 400)
 
     def test_seed_reconciliation_clears_fake_metrics_and_preserves_curated_image(self):
         with Session(self.engine) as db:
@@ -609,9 +722,12 @@ class PersistenceTests(unittest.TestCase):
             with patch.object(settings, "active_season", 2027):
                 self.assertEqual(get_fielding_stats_by_player(player_id, db), [])
         self.assertEqual(self.run_fixture(sample).counts["fielding"]["unchanged"], 4)
+        historical = sample.model_copy(update={"season": 2025})
+        run_import(FixtureProvider(historical), self.engine, 2025, True)
         self.run_fixture()
         with Session(self.engine) as db:
             self.assertEqual(get_fielding_stats_by_player(player_id, db), [])
+            self.assertEqual(len(get_fielding_stats_by_player(player_id, db, season=2025)), 4)
             self.assertIsNone(get_batting_stats_by_player(player_id, db).wrc_plus_unrounded)
 
     def test_missing_stats_clear_old_values_and_identity_conflicts_fail(self):
@@ -869,12 +985,17 @@ class PersistenceTests(unittest.TestCase):
             next_year = data.model_copy(update={"season": 2027})
             run_import(FixtureProvider(next_year), self.engine, 2027, True)
             with Session(self.engine) as db:
-                self.assertIsNone(db.query(BattingStats).one().ops_plus)
-                self.assertIsNone(db.query(PitchingStats).one().reference_release_id)
+                self.assertIsNone(db.query(BattingStats).filter_by(season=2027).one().ops_plus)
+                self.assertIsNone(
+                    db.query(PitchingStats).filter_by(season=2027).one().reference_release_id
+                )
                 for model in (BattingStats, PitchingStats):
-                    record = db.query(model).one()
+                    record = db.query(model).filter_by(season=2027).one()
                     self.assertIsNone(record._bwar)
                     self.assertIsNone(record.component_release_id)
+
+                self.assertEqual(db.query(BattingStats).filter_by(season=2026).one().ops_plus, 121)
+                self.assertEqual(db.query(PitchingStats).filter_by(season=2026).one().era_plus, 130)
 
     def test_lagging_player_retains_own_date_and_identical_archive_rechecks_mlb_inputs(self):
         data = self.reference_dataset()

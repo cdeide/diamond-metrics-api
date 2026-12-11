@@ -168,7 +168,12 @@ def _apply_players(db, dataset, report, crosswalk, teams, now):
         report.record("players", "created" if created else "updated" if changed else "unchanged")
         for kind, model in [("batting", BattingStats), ("pitching", PitchingStats)]:
             payload = getattr(data, kind)
-            stats = db.query(model).filter_by(player_id=player.id).one_or_none()
+            stats = (
+                db.query(model).filter_by(player_id=player.id, season=dataset.season).one_or_none()
+            )
+            if stats is None and payload is not None:
+                # The original import adopted unseasoned legacy rows on first refresh.
+                stats = db.query(model).filter_by(player_id=player.id, season=None).one_or_none()
             if stats is None and payload is None:
                 continue
             new_stats = stats is None
@@ -205,7 +210,7 @@ def _apply_players(db, dataset, report, crosswalk, teams, now):
 def _apply_fielding_splits(db, player_id, splits, teams, report, now):
     existing = {
         (row.position, row.team_id): row
-        for row in db.query(FieldingStats).filter_by(player_id=player_id)
+        for row in db.query(FieldingStats).filter_by(player_id=player_id, season=report.season)
     }
     seen = set()
     for split in splits:

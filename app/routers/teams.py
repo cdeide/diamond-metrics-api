@@ -1,7 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
 from app.core.dependencies import get_current_admin
@@ -49,8 +49,12 @@ def get_team_roster(team_id: UUID, db: Session = Depends(get_db)):
     return (
         db.query(Player)
         .options(
-            joinedload(Player.batting_stats.and_(BattingStats.season == settings.active_season)),
-            joinedload(Player.pitching_stats.and_(PitchingStats.season == settings.active_season)),
+            selectinload(
+                Player.batting_seasons.and_(BattingStats.season == settings.active_season)
+            ),
+            selectinload(
+                Player.pitching_seasons.and_(PitchingStats.season == settings.active_season)
+            ),
         )
         .populate_existing()
         .filter(Player.team_id == team_id, Player.is_current_roster.is_(True))

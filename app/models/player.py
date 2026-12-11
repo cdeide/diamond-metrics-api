@@ -4,6 +4,7 @@ from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Integer, Str
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
+from app.core.config import settings
 from app.database import Base
 
 
@@ -30,5 +31,18 @@ class Player(Base):
 
     # RELATIONSHIPS
     team = relationship("Team", back_populates="players")
-    batting_stats = relationship("BattingStats", back_populates="player", uselist=False)
-    pitching_stats = relationship("PitchingStats", back_populates="player", uselist=False)
+    batting_seasons = relationship("BattingStats", back_populates="player")
+
+    @property
+    def batting_stats(self):
+        return next(
+            (row for row in self.batting_seasons if row.season == settings.active_season), None
+        )
+
+    pitching_seasons = relationship("PitchingStats", back_populates="player")
+
+    @property
+    def pitching_stats(self):
+        return next(
+            (row for row in self.pitching_seasons if row.season == settings.active_season), None
+        )

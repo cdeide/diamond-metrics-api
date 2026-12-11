@@ -19,7 +19,14 @@ from app.models.reference_stats import ReferenceStatMixin, reference_component, 
 
 class PitchingStats(ReferenceStatMixin, Base):
     __tablename__ = "pitching_stats"
-    __table_args__ = (UniqueConstraint("player_id", name="uq_pitching_stats_player_id"),)
+    __table_args__ = (
+        UniqueConstraint(
+            "player_id",
+            "season",
+            name="uq_pitching_stats_player_season",
+            postgresql_nulls_not_distinct=True,
+        ),
+    )
     season = Column(Integer, nullable=True)
     source = Column(String, nullable=True)
     imported_at = Column(DateTime(timezone=True), nullable=True)
@@ -73,4 +80,4 @@ class PitchingStats(ReferenceStatMixin, Base):
     exli = Column(Float, nullable=True)
     era_minus = Column(Float, nullable=True)
 
-    player = relationship("Player", back_populates="pitching_stats")
+    player = relationship("Player", back_populates="pitching_seasons")

@@ -10,6 +10,7 @@ from app.routers import (
     pitching_stats,
     players,
     search,
+    season_history,
     teams,
 )
 
@@ -39,6 +40,7 @@ app.include_router(auth.router)
 app.include_router(teams.router)
 app.include_router(players.router)
 app.include_router(batting_stats.router)
+app.include_router(season_history.router)
 app.include_router(pitching_stats.router)
 app.include_router(fielding_stats.router)
 app.include_router(search.router)
