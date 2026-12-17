@@ -11,9 +11,10 @@ class FieldingStats(Base):
     __table_args__ = (
         UniqueConstraint(
             "player_id",
+            "season",
             "position",
             "team_id",
-            name="uq_fielding_player_position_team",
+            name="uq_fielding_player_season_position_team",
             postgresql_nulls_not_distinct=True,
         ),
     )

@@ -10,8 +10,8 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import deferred, relationship
 
 from app.database import Base
 from app.models.reference_stats import ReferenceStatMixin, reference_component, visible_index
@@ -19,13 +19,22 @@ from app.models.reference_stats import ReferenceStatMixin, reference_component, 
 
 class BattingStats(ReferenceStatMixin, Base):
     __tablename__ = "batting_stats"
-    __table_args__ = (UniqueConstraint("player_id", name="uq_batting_stats_player_id"),)
+    __table_args__ = (
+        UniqueConstraint(
+            "player_id",
+            "season",
+            name="uq_batting_stats_player_season",
+            postgresql_nulls_not_distinct=True,
+        ),
+    )
     season = Column(Integer, nullable=True)
     source = Column(String, nullable=True)
     imported_at = Column(DateTime(timezone=True), nullable=True)
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     player_id = Column(UUID(as_uuid=True), ForeignKey("players.id"), nullable=False)
+
+    snapshot_record = deferred(Column(JSONB(none_as_null=True)))
 
     # Basic batting statistics
     games_played = Column(Integer, nullable=True)
@@ -83,4 +92,4 @@ class BattingStats(ReferenceStatMixin, Base):
     wgdp = Column(Float, nullable=True)
     wsb = Column(Float, nullable=True)
 
-    player = relationship("Player", back_populates="batting_stats")
+    player = relationship("Player", back_populates="batting_seasons")

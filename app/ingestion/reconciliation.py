@@ -34,6 +34,8 @@ def seed_candidate(db, model, provider, record):
             for name, external_id in PLAYER_IDS.items()
             if external_id == record.external_id
         }
+        if not names:
+            return None
         candidates = [
             p for p in db.query(model).all() if normalized(f"{p.first_name} {p.last_name}") in names
         ]
