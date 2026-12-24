@@ -51,7 +51,11 @@ from app.routers.batting_stats import (
 )
 from app.routers.fielding_stats import get_fielding_stats_by_player
 from app.routers.pitching_stats import create_pitching_stats, get_pitching_stats_by_player
-from app.routers.season_history import get_hitter_pitches, get_offensive_snapshot
+from app.routers.season_history import (
+    get_batting_history,
+    get_hitter_pitches,
+    get_offensive_snapshot,
+)
 from app.routers.teams import get_team_roster
 from app.schemas import BattingStatsResponse, FieldingStatsResponse, PitchingStatsResponse
 from app.schemas.batting_stats import BattingStatsCreate, BattingStatsUpdate
@@ -467,8 +471,10 @@ class PersistenceTests(unittest.TestCase):
                 return line
 
             line = write_league(2026, 10)
+            line["stat"].update(intentionalWalks=0, sacFlies=3)
             record = {
                 "mlb_id": 592450,
+                "mlb_season_team_ids": [147],
                 "mlb": {"season": line["stat"]},
                 "savant": {"contact": None},
             }
@@ -529,6 +535,28 @@ class PersistenceTests(unittest.TestCase):
             self.assertEqual(get_hitter_pitches(player_id, 2026, db), [pitch])
             self.assertEqual(get_hitter_pitches(player_id, 2027, db), [])
             self.assertEqual(get_offensive_snapshot(player_id, 2026, db)["stats"], record)
+            older = get_batting_stats_by_player(player_id, db, season=2025)
+            older.mlb_scope = {
+                "total": {"opportunities": 275},
+                "teams": {"147": {}, "136": {}},
+                "actuals": {"totalBases": 78, "hitByPitch": 0},
+            }
+            history = get_batting_history(player_id, db)
+            self.assertEqual(
+                [(s.season, s.hits) for s in history],
+                [(2027, 5), (2026, 10), (2025, 50), (2004, 70)],
+            )
+            self.assertEqual(str(history[1].snapshot_date), "2026-12-10")
+            self.assertEqual(history[1].mlb_season_team_ids, [147])
+            self.assertEqual(history[1].intentional_walks, 0)
+            self.assertEqual(history[1].sacrifice_flies, 3)
+            self.assertCountEqual(history[2].mlb_season_team_ids, [147, 136])
+            self.assertEqual(history[2].plate_appearances, 275)
+            self.assertEqual(history[2].total_bases, 78)
+            self.assertEqual(history[2].hit_by_pitch, 0)
+            self.assertIsNone(history[0].snapshot_date)
+            self.assertIsNone(history[0].intentional_walks)
+            self.assertEqual(get_batting_history(UUID(int=0), db), [])
             with self.assertRaises(HTTPException):
                 get_offensive_snapshot(player_id, 2025, db)
 
@@ -858,6 +886,9 @@ class PersistenceTests(unittest.TestCase):
                     player_id, team_id = player.id, player.team_id
                     self.assertEqual(db.query(ReferenceRelease).count(), 1)
                 roster = client.get(f"/teams/{team_id}/roster").json()[0]
+                history = client.get(f"/batting-stats/player/{player_id}/history").json()
+                self.assertEqual(history[0]["bwar"], 2.8)
+                self.assertEqual(history[0]["component_stat_source"]["release_date"], "2026-05-02")
                 for kind, key, value, alias in [
                     ("batting", "ops_plus", 121, "OPS+"),
                     ("pitching", "era_plus", 130, "ERA+"),
@@ -923,6 +954,15 @@ class PersistenceTests(unittest.TestCase):
                 profile = client.get(f"/batting-stats/player/{player_id}").json()
                 self.assertIsNone(profile["ops_plus"])
                 self.assertIsNone(profile["adjusted_stat_source"])
+                hidden = client.get(f"/batting-stats/player/{player_id}/history").json()[0]
+                for key in (
+                    "ops_plus",
+                    "bwar",
+                    "waa",
+                    "adjusted_stat_source",
+                    "component_stat_source",
+                ):
+                    self.assertIsNone(hidden[key])
                 self.assertEqual(
                     client.get("/search", params={"q": "OPS+ >= 120"}).json()["count"], 0
                 )
