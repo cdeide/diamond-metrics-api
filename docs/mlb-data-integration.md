@@ -107,8 +107,12 @@ stored regular season, newest first, or an empty list. Coverage can have gaps.
 Clients should label aggregates by the seasons available. The response includes
 MLB season team IDs when known, available plate and power counts, snapshot dates
 and the same gated release metadata as the single-season endpoint. A missing
-snapshot leaves the season visible. Unknown counts are null. Team IDs describe
-the season and do not replace the player's current team or local identity.
+snapshot leaves the season visible. Counts and team IDs from the current MLB
+scope take precedence. If a frozen bundle no longer matches the current line
+and available scope, its supplemental counts and history snapshot date are
+withheld; the original bundle is still available from the snapshot endpoint.
+Unknown counts are null. Team IDs describe the season and do not replace the
+player's current team or local identity.
 
 An imported offensive bundle also supplies
 `GET /batting-stats/player/{player_uuid}/snapshot?season=2026` for the frozen

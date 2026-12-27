@@ -52,6 +52,7 @@ from app.routers.batting_stats import (
 from app.routers.fielding_stats import get_fielding_stats_by_player
 from app.routers.pitching_stats import create_pitching_stats, get_pitching_stats_by_player
 from app.routers.season_history import (
+    _batting_season,
     get_batting_history,
     get_hitter_pitches,
     get_offensive_snapshot,
@@ -408,6 +409,81 @@ class NormalizationTests(unittest.TestCase):
             adapter.fetch(2026)
 
 
+class BattingHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.line = BattingStats(
+            id=UUID(int=1),
+            player_id=UUID(int=2),
+            season=2026,
+            source="mlb",
+            games_played=10,
+            hits=8,
+            at_bats=32,
+            walks=4,
+        )
+        self.snapshot = {
+            "mlb_season_team_ids": [147],
+            "mlb": {
+                "season": {
+                    "gamesPlayed": 10,
+                    "hits": 8,
+                    "atBats": 32,
+                    "baseOnBalls": 4,
+                    "plateAppearances": 39,
+                    "totalBases": 9,
+                    "hitByPitch": 2,
+                    "intentionalWalks": 0,
+                    "sacFlies": 1,
+                }
+            },
+        }
+        self.manifest = {"snapshot_date": "2026-12-10"}
+
+    def history(self):
+        return _batting_season(self.line, self.snapshot, self.manifest)
+
+    def test_matching_snapshot_preserves_supplemental_counts_and_zeroes(self):
+        self.line.mlb_scope = {
+            "total": {"games": 10, "opportunities": 39},
+            "actuals": {"hits": 8, "baseOnBalls": 4, "totalBases": 9, "hitByPitch": 2},
+            "teams": {"147": {}},
+        }
+        history = self.history()
+        self.assertEqual(
+            (history.plate_appearances, history.total_bases, history.hit_by_pitch), (39, 9, 2)
+        )
+        self.assertEqual(history.mlb_season_team_ids, [147])
+        self.assertEqual(history.intentional_walks, 0)
+        self.assertEqual(history.sacrifice_flies, 1)
+        self.assertEqual(str(history.snapshot_date), "2026-12-10")
+
+    def test_refreshed_scope_wins_even_if_base_counts_have_not_changed(self):
+        self.line.mlb_scope = {
+            "total": {"games": 10, "opportunities": 36},
+            "actuals": {"hits": 8, "baseOnBalls": 4, "totalBases": 8, "hitByPitch": 0},
+            "teams": {"119": {}},
+        }
+        history = self.history()
+        self.assertEqual(
+            (history.plate_appearances, history.total_bases, history.hit_by_pitch), (36, 8, 0)
+        )
+        self.assertEqual(history.mlb_season_team_ids, [119])
+        self.assertIsNone(history.intentional_walks)
+        self.assertIsNone(history.sacrifice_flies)
+        self.assertIsNone(history.snapshot_date)
+
+    def test_changed_line_without_scope_does_not_use_old_snapshot(self):
+        self.line.hits = 9
+        history = self.history()
+        self.assertEqual(history.hits, 9)
+        self.assertEqual(history.mlb_season_team_ids, [])
+        self.assertIsNone(history.plate_appearances)
+        self.assertIsNone(history.total_bases)
+        self.assertIsNone(history.hit_by_pitch)
+        self.assertIsNone(history.intentional_walks)
+        self.assertIsNone(history.snapshot_date)
+
+
 @unittest.skipUnless(
     os.environ.get("TEST_DATABASE_URL"), "Requires isolated ingestion_test database"
 )
@@ -451,15 +527,15 @@ class PersistenceTests(unittest.TestCase):
             folder = Path(directory)
             mlb_file = folder / "league.json"
 
-            def write_league(season, hits):
+            def write_league(season, hits, extra=None, team=147):
                 line = {
                     "player": {"id": 592450, "firstName": "Aaron", "lastName": "Judge"},
                     "season": str(season),
                     "gameType": "R",
                     "sport": {"id": 1},
-                    "team": {"id": 147},
+                    "team": {"id": team},
                     "position": {"abbreviation": "RF"},
-                    "stat": {"hits": hits, "numberOfPitches": 1},
+                    "stat": {"hits": hits, "numberOfPitches": 1, **(extra or {})},
                 }
                 block = {
                     "group": {"displayName": "hitting"},
@@ -470,8 +546,19 @@ class PersistenceTests(unittest.TestCase):
                 mlb_file.write_text(json.dumps({"stats": [block]}))
                 return line
 
-            line = write_league(2026, 10)
-            line["stat"].update(intentionalWalks=0, sacFlies=3)
+            line = write_league(
+                2026,
+                10,
+                {
+                    "gamesPlayed": 10,
+                    "baseOnBalls": 4,
+                    "plateAppearances": 39,
+                    "totalBases": 19,
+                    "hitByPitch": 2,
+                    "intentionalWalks": 0,
+                    "sacFlies": 3,
+                },
+            )
             record = {
                 "mlb_id": 592450,
                 "mlb_season_team_ids": [147],
@@ -559,6 +646,46 @@ class PersistenceTests(unittest.TestCase):
             self.assertEqual(get_batting_history(UUID(int=0), db), [])
             with self.assertRaises(HTTPException):
                 get_offensive_snapshot(player_id, 2025, db)
+
+        from app.main import app
+
+        client = TestClient(app)
+        history_url = f"/batting-stats/player/{player_id}/history"
+        snapshot_url = f"/batting-stats/player/{player_id}/snapshot?season=2026"
+
+        def check_refresh(hits, plate_appearances, total_bases, team):
+            response = client.get(history_url)
+            self.assertEqual(response.status_code, 200)
+            refreshed = next(line for line in response.json() if line["season"] == 2026)
+            self.assertEqual(refreshed["hits"], hits)
+            self.assertEqual(refreshed["plate_appearances"], plate_appearances)
+            self.assertEqual(refreshed["total_bases"], total_bases)
+            self.assertEqual(refreshed["hit_by_pitch"], 0)
+            self.assertEqual(refreshed["mlb_season_team_ids"], [team])
+            self.assertIsNone(refreshed["intentional_walks"])
+            self.assertIsNone(refreshed["sacrifice_flies"])
+            self.assertIsNone(refreshed["snapshot_date"])
+            self.assertEqual(client.get(snapshot_url).json()["stats"], record)
+
+        self.run_fixture(self.reference_dataset())
+        check_refresh(3, 8, 6, 147)
+
+        with TemporaryDirectory() as directory:
+            mlb_file = Path(directory) / "league.json"
+            write_league(
+                2026,
+                12,
+                {
+                    "gamesPlayed": 12,
+                    "baseOnBalls": 4,
+                    "plateAppearances": 44,
+                    "totalBases": 20,
+                    "hitByPitch": 0,
+                },
+                team=119,
+            )
+            import_season(self.engine, 2026, mlb_file, apply=True)
+        check_refresh(12, 44, 20, 119)
 
     def test_uuid_relations_idempotency_and_preview(self):
         preview = self.run_fixture(apply=False)

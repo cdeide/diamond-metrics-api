@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.database import get_db
+from app.ingestion.mlb import BATTING, number
 from app.models import BattingStats, HitterPitch, SeasonSnapshot
 from app.schemas import BattingSeasonResponse, BattingStatsResponse
 
@@ -13,23 +14,64 @@ router = APIRouter(prefix="/batting-stats", tags=["batting stats"])
 Season = Annotated[int | None, Query(ge=1876, le=9999)]
 
 
+def _snapshot_matches_line(line, season, current_counts, team_ids, snapshot_team_ids):
+    if not season or line.source != "mlb":
+        return False
+    # Compare the persisted whole-season counts, not rounded rates or gated stats.
+    for field in (
+        "games_played",
+        "at_bats",
+        "runs",
+        "hits",
+        "doubles",
+        "triples",
+        "home_runs",
+        "rbi",
+        "stolen_bases",
+        "caught_stealing",
+        "walks",
+        "strikeouts",
+    ):
+        if getattr(line, field) != number(season.get(BATTING[field])):
+            return False
+    if any(
+        value is not None and value != number(season.get(key))
+        for key, value in current_counts.items()
+    ):
+        return False
+    return not team_ids or set(map(int, team_ids)) == set(map(int, snapshot_team_ids))
+
+
 def _batting_season(line, snapshot, manifest):
     # Keep publisher gating on the same ORM properties as the single-season read.
-    # A frozen snapshot may contain older or unpublished supplemental values.
     record = snapshot if snapshot and manifest else {}
     season = record.get("mlb", {}).get("season", {})
     scope = line.mlb_scope or {}
     counts = scope.get("actuals", {})
+    current_counts = {
+        "plateAppearances": scope.get("total", {}).get("opportunities"),
+        "totalBases": counts.get("totalBases"),
+        "hitByPitch": counts.get("hitByPitch"),
+    }
+    team_ids = list(scope.get("teams", {}))
+    snapshot_team_ids = record.get("mlb_season_team_ids") or []
+    # Refreshes can retain the frozen bundle while replacing the cumulative line.
+    # Use its extra counts only when the available current totals agree.
+    if not _snapshot_matches_line(line, season, current_counts, team_ids, snapshot_team_ids):
+        record, season, snapshot_team_ids = {}, {}, []
+
+    def current_count(key):
+        value = current_counts[key]
+        return value if value is not None else season.get(key)
+
     return BattingSeasonResponse(
         **BattingStatsResponse.model_validate(line).model_dump(),
-        mlb_season_team_ids=record.get("mlb_season_team_ids") or list(scope.get("teams", {})),
+        mlb_season_team_ids=team_ids or snapshot_team_ids,
         snapshot_date=manifest.get("snapshot_date") if record else None,
-        plate_appearances=season.get(
-            "plateAppearances", scope.get("total", {}).get("opportunities")
-        ),
-        total_bases=season.get("totalBases", counts.get("totalBases")),
+        plate_appearances=current_count("plateAppearances"),
+        total_bases=current_count("totalBases"),
         intentional_walks=season.get("intentionalWalks"),
-        hit_by_pitch=season.get("hitByPitch", counts.get("hitByPitch")),
+        hit_by_pitch=current_count("hitByPitch"),
         sacrifice_flies=season.get("sacFlies"),
         sacrifice_bunts=season.get("sacBunts"),
         grounded_into_double_play=season.get("groundIntoDoublePlay"),
