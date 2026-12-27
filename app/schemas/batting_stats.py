@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -70,3 +70,16 @@ class BattingStatsResponse(BattingStatsBase):
 
     class Config:
         from_attributes = True
+
+
+class BattingSeasonResponse(BattingStatsResponse):
+    season: int
+    mlb_season_team_ids: list[int]
+    snapshot_date: date | None
+    plate_appearances: int | None
+    total_bases: int | None
+    intentional_walks: int | None
+    hit_by_pitch: int | None
+    sacrifice_flies: int | None
+    sacrifice_bunts: int | None
+    grounded_into_double_play: int | None
